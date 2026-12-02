@@ -22,6 +22,11 @@ export interface OnchainRecord {
   occurred_at_unix: number;
   employee_id_hash: string; // 0x-prefixed
   event_type_code: number;
+  /**
+   * `Syscall::block_height()` when the program stored the record: Gear's own block counter
+   * (pallet-gear `BlockNumber`), not the block number. On a dev node the two are equal; on Vara
+   * mainnet the counter is lower (by 700 at runtime 20101).
+   */
   recorded_at_block: number;
   recorded_at_ms: number;
 }
@@ -182,6 +187,42 @@ interface ReplyInfo {
   code: Uint8Array;
 }
 
+export interface BlockRef {
+  number: number;
+  hash: string;
+}
+
+/** Reads Gear's block counter and block hashes; implemented by VaraChain. */
+export interface GearHeightLookup {
+  gearBlockHeightAt(blockHash: string): Promise<number>;
+  blockHashAt(n: number): Promise<string>;
+}
+
+/**
+ * The block in which the program stored a record, found from the record's Gear block height.
+ *
+ * `replyBlock` is the block holding the program's reply to our message. A record written by that
+ * message carries the Gear block height of that block. A record written by an earlier submission
+ * (the reply says `already_recorded`) carries a lower one; Gear's counter rises by at most one per
+ * block, so the block is `replyBlock.number - (counter at replyBlock - gearBlockHeight)` when Gear ran
+ * in every block in between. That block is accepted only when its counter equals the record's and
+ * its parent's is one lower, so the answer is either exact or `null`.
+ */
+export async function locateAnchorBlock(
+  chain: GearHeightLookup,
+  replyBlock: BlockRef,
+  gearBlockHeight: number,
+): Promise<BlockRef | null> {
+  const atReply = await chain.gearBlockHeightAt(replyBlock.hash);
+  if (atReply === gearBlockHeight) return replyBlock;
+  const n = replyBlock.number - (atReply - gearBlockHeight);
+  if (atReply < gearBlockHeight || n < 1) return null;
+  const hash = await chain.blockHashAt(n);
+  if ((await chain.gearBlockHeightAt(hash)) !== gearBlockHeight) return null;
+  if ((await chain.gearBlockHeightAt(await chain.blockHashAt(n - 1))) !== gearBlockHeight - 1) return null;
+  return { number: n, hash };
+}
+
 /** Connection to Vara plus the Sails program interface. */
 export class VaraChain {
   private readonly programs = new Map<string, SailsProgram>();
@@ -284,9 +325,20 @@ export class VaraChain {
     return (await this.api.rpc.chain.getBlockHash(n)).toHex();
   }
 
-  async stateRootAt(n: number): Promise<string> {
-    const header = await this.api.rpc.chain.getHeader(await this.blockHashAt(n));
+  async stateRootOf(blockHash: string): Promise<string> {
+    const header = await this.api.rpc.chain.getHeader(blockHash);
     return header.stateRoot.toHex();
+  }
+
+  /**
+   * Gear's block counter (pallet-gear `BlockNumber`) after block `blockHash`: the value that
+   * `Syscall::block_height()` gave programs run in that block. It is not the block number.
+   */
+  async gearBlockHeightAt(blockHash: string): Promise<number> {
+    const query = (this.api.query as unknown as Record<string, Record<string, unknown>>)['gear']?.['blockNumber'] as
+      { at(hash: string): Promise<{ toString(): string }> } | undefined;
+    if (!query) throw new Error('the runtime has no gear.blockNumber storage');
+    return Number((await query.at(blockHash)).toString());
   }
 
   async freeBalance(address: string): Promise<bigint> {
@@ -319,15 +371,24 @@ export class VaraChain {
     return cached;
   }
 
-  /** Waits for the program's reply to `messageId`, scanning blocks from `fromBlock`. */
-  async waitForReply(messageId: string, fromBlock: number, timeoutMs = 60_000): Promise<ReplyInfo> {
+  /**
+   * Waits for the program's reply to `messageId`, scanning blocks from `fromBlock`. Also returns the
+   * block holding the reply: the message ran there, which is later than its own block when the
+   * message queue was full.
+   */
+  async waitForReply(
+    messageId: string,
+    fromBlock: number,
+    timeoutMs = 60_000,
+  ): Promise<ReplyInfo & { block: BlockRef }> {
     const deadline = Date.now() + timeoutMs;
     let n = fromBlock;
     while (Date.now() < deadline) {
       const best = await this.bestNumber();
       while (n <= best) {
-        const reply = (await this.repliesInBlock(await this.blockHashAt(n))).get(messageId);
-        if (reply) return reply;
+        const hash = await this.blockHashAt(n);
+        const reply = (await this.repliesInBlock(hash)).get(messageId);
+        if (reply) return { ...reply, block: { number: n, hash } };
         n += 1;
       }
       await sleep(1000);

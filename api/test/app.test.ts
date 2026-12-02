@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
 import { createApp, type Verifier } from '../src/app.js';
@@ -30,10 +31,13 @@ const SPEC_EXAMPLE_ONCHAIN = {
 
 type Mode = 'finalize' | 'pending' | 'transient' | 'exhausted' | 'conflict';
 
+/** Gear's block counter runs this far below the block number, as on Vara mainnet (runtime 20101). */
+const GEAR_OFFSET = 700;
+
 /** Plays the role of the chain worker: settles queued events according to `mode`. */
 class FakeDispatcher implements DispatcherLike {
   mode: Mode = 'finalize';
-  block = 100;
+  block = 1_000;
   constructor(private readonly store: EventStore) {}
   kick(): void {}
   async waitForOutcome(): Promise<void> {
@@ -49,6 +53,7 @@ class FakeDispatcher implements DispatcherLike {
           messageId: `0x${'4d'.repeat(32)}`,
           onchainSeq: this.block,
           anchoredBlock: this.block,
+          gearBlockHeight: this.block - GEAR_OFFSET,
         });
         await this.store.markFinalized([id]);
       } else if (this.mode === 'transient') {
@@ -71,24 +76,30 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
   let dispatcher: FakeDispatcher;
   let accepting = true;
   let tamper = false;
+  /** Added to the Gear block height the fake program reports. */
+  let gearSkew = 0;
   let app: ReturnType<typeof createApp>;
 
   const verifier: Verifier = {
     async readRecord(_programId, key) {
       const row = await store.getByKey(key);
       const block = { number: 999, hash: `0x${'f0'.repeat(32)}` };
-      if (!row || row.anchored_block === null) return { record: null, block };
+      if (!row || row.gear_block_height === null) return { record: null, block };
       const record: OnchainRecord = {
         seq: row.onchain_seq!,
         payload_hash: `0x${tamper ? 'de'.repeat(32) : row.payload_hash}`,
         ...SPEC_EXAMPLE_ONCHAIN,
-        recorded_at_block: row.anchored_block,
+        recorded_at_block: row.gear_block_height + gearSkew,
         recorded_at_ms: 0,
       };
       return { record, block };
     },
-    async stateRootAt() {
-      return `0x${'5e'.repeat(32)}`;
+    async blockAt(n) {
+      return {
+        hash: `0x${n.toString(16).padStart(64, '0')}`,
+        state_root: `0x${(n % 256).toString(16).padStart(2, '0').repeat(32)}`,
+        gear_block_height: n - GEAR_OFFSET,
+      };
     },
   };
 
@@ -335,5 +346,61 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     const edited = (await (await get(`/v1/events/${saved['event_id']}/verify`)).json()) as Record<string, any>;
     assert.equal(edited['valid'], false);
     assert.equal(edited['checks']['stored_hash_matches_payload'], false);
+  });
+
+  it('anchors at the block number, not at Gear block height, when the two differ', async () => {
+    const saved = (await (await post(punch(6101))).json()) as Record<string, any>;
+    const block = saved['chain']['block_number'] as number;
+    const id = saved['event_id'] as string;
+
+    const detail = (await (await get(`/v1/events/${id}`)).json()) as Record<string, any>;
+    assert.equal(detail['onchain']['anchored_at_block'], block);
+    assert.equal(detail['onchain']['gear_block_height'], block - GEAR_OFFSET);
+
+    const res = (await (await get(`/v1/events/${id}/verify`)).json()) as Record<string, any>;
+    assert.equal(res['valid'], true, JSON.stringify(res));
+    assert.equal(res['anchored_at_block'], block);
+    assert.equal(res['gear_block_height'], block - GEAR_OFFSET);
+    assert.equal(res['onchain_record']['recorded_at_block'], block - GEAR_OFFSET);
+    assert.equal(res['program_state_root'], `0x${(block % 256).toString(16).padStart(2, '0').repeat(32)}`);
+    assert.equal(res['checks']['anchored_block_matches_gear_height'], true);
+    assert.match(res['notes'], new RegExp(`state root of block #${block},`));
+
+    // The program's block height does not match the block the bridge stored: verify must say so.
+    gearSkew = 1;
+    const skewed = (await (await get(`/v1/events/${id}/verify`)).json()) as Record<string, any>;
+    gearSkew = 0;
+    assert.equal(skewed['valid'], false);
+    assert.equal(skewed['checks']['anchored_block_matches_gear_height'], false);
+    assert.match(skewed['notes'], /Gear's block counter at block #\d+ is \d+, but the record says \d+/);
+  });
+
+  it('migration 002 moves the Gear block height out of anchored_block', async () => {
+    const legacy = `t_${randomBytes(4).toString('hex')}`;
+    await admin.query(`CREATE SCHEMA ${legacy}`);
+    const old = new pg.Pool({ connectionString: DB_URL, options: `-c search_path=${legacy}` });
+    try {
+      const dir = new URL('../migrations/', import.meta.url);
+      await old.query(readFileSync(new URL('001_events.sql', dir), 'utf8'));
+      await old.query(
+        'CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())',
+      );
+      await old.query(`INSERT INTO schema_migrations (version) VALUES ('001_events.sql')`);
+      // A row anchored on mainnet before the fix: block #38170700, Gear block height 38170000.
+      await old.query(
+        `INSERT INTO events (event_id, idempotency_key, tenant_id, network, vara_network, event_kind, event_type,
+           event_type_code, time_entry_id, employee_user_id, employee_id_hash, occurred_at, recorded_at, payload,
+           payload_hash, status, program_id, block_number, block_hash, anchored_block)
+         VALUES ('00000000-0000-4000-8000-000000000001', 'k', 't', 'vara', 'mainnet', 'time_punch', 'clock_in', 257,
+           1, '1', 'h', now(), now(), '{}', 'p', 'finalized', 'prog', 38170700, '0xb', 38170000)`,
+      );
+      assert.deepEqual(await migrate(old), ['002_gear_block_height.sql']);
+      const row = (await new EventStore(old).getByKey('k'))!;
+      assert.equal(row.anchored_block, 38170700);
+      assert.equal(row.gear_block_height, 38170000);
+    } finally {
+      await old.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${legacy} CASCADE`);
+    }
   });
 });

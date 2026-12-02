@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { SubmissionError, type SignerQueue, type VaraChain } from './chain.js';
+import { SubmissionError, locateAnchorBlock, type SignerQueue, type VaraChain } from './chain.js';
 import { unixSeconds } from './canonical.js';
 import type { Config } from './config.js';
 import type { EventRow, EventStore } from './db.js';
@@ -227,13 +227,29 @@ export class Dispatcher implements DispatcherLike {
         throw new PermanentError(ErrorCodes.programRejected, decoded.reason);
       }
 
+      // The program reports Gear's block counter, not the block number: find the block it means.
+      const gearBlockHeight = decoded.outcome.recorded_at_block;
+      const anchor = await locateAnchorBlock(this.chain, reply.block, gearBlockHeight).catch((err) => {
+        log.warn('could not look up the anchoring block', { event_id: row.event_id, error: errorMessage(err) });
+        return null;
+      });
+      if (!anchor) {
+        log.warn('anchoring block not found from the Gear block height; using the reply block', {
+          event_id: row.event_id,
+          gear_block_height: gearBlockHeight,
+          reply_block: reply.block.number,
+          already_recorded: decoded.outcome.already_recorded,
+        });
+      }
+
       await this.store.markConfirmed(row.event_id, {
         extrinsicHash: inclusion.extrinsicHash,
         blockNumber: inclusion.blockNumber,
         blockHash: inclusion.blockHash,
         messageId: inclusion.messageId,
         onchainSeq: decoded.outcome.seq,
-        anchoredBlock: decoded.outcome.recorded_at_block,
+        anchoredBlock: (anchor ?? reply.block).number,
+        gearBlockHeight,
       });
       this.signal(row.event_id, 'confirmed');
     } catch (err) {

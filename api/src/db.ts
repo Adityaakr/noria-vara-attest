@@ -35,7 +35,10 @@ export interface EventRow {
   block_hash: string | null;
   message_id: string | null;
   onchain_seq: number | null;
+  /** Block number where the program stored the record. */
   anchored_block: number | null;
+  /** The program's `recorded_at_block`: Gear's block counter at `anchored_block`, not a block number. */
+  gear_block_height: number | null;
   submitted_at: Date | null;
   confirmed_at: Date | null;
   finalized_at: Date | null;
@@ -80,7 +83,14 @@ export interface ListFilters {
   beforeSeq?: number;
 }
 
-const BIGINT_COLUMNS = ['seq', 'time_entry_id', 'block_number', 'onchain_seq', 'anchored_block'] as const;
+const BIGINT_COLUMNS = [
+  'seq',
+  'time_entry_id',
+  'block_number',
+  'onchain_seq',
+  'anchored_block',
+  'gear_block_height',
+] as const;
 
 function toRow(raw: Record<string, unknown>): EventRow {
   const row = { ...raw } as Record<string, unknown>;
@@ -230,14 +240,24 @@ export class EventStore {
       messageId: string;
       onchainSeq: number;
       anchoredBlock: number;
+      gearBlockHeight: number;
     },
   ): Promise<void> {
     await this.pool.query(
       `UPDATE events SET status = 'confirmed', extrinsic_hash = $2, block_number = $3, block_hash = $4,
-         message_id = $5, onchain_seq = $6, anchored_block = $7, confirmed_at = now(),
+         message_id = $5, onchain_seq = $6, anchored_block = $7, gear_block_height = $8, confirmed_at = now(),
          error_code = NULL, last_error = NULL, updated_at = now()
        WHERE event_id = $1`,
-      [eventId, c.extrinsicHash, c.blockNumber, c.blockHash, c.messageId, c.onchainSeq, c.anchoredBlock],
+      [
+        eventId,
+        c.extrinsicHash,
+        c.blockNumber,
+        c.blockHash,
+        c.messageId,
+        c.onchainSeq,
+        c.anchoredBlock,
+        c.gearBlockHeight,
+      ],
     );
   }
 

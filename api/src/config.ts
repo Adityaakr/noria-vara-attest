@@ -45,6 +45,18 @@ const DEFAULT_EXPLORER: Record<VaraNetwork, string | null> = {
   mainnet: 'https://vara.subscan.io/extrinsic/{extrinsic_hash}',
 };
 
+/**
+ * `explorer_url` template: `override` (EXPLORER_URL_TEMPLATE; `none` disables links), else Subscan for
+ * testnet and mainnet, else the Polkadot.js Apps block page for the RPC node.
+ */
+export function explorerTemplate(network: VaraNetwork, rpcUrl: string, override: string | null): string | null {
+  const template =
+    override ??
+    DEFAULT_EXPLORER[network] ??
+    `https://polkadot.js.org/apps/?rpc=${encodeURIComponent(rpcUrl)}#/explorer/query/{block_hash}`;
+  return template === 'none' ? null : template;
+}
+
 export class ConfigError extends Error {}
 
 type Env = Record<string, string | undefined>;
@@ -127,11 +139,6 @@ export function loadConfig(env: Env = process.env): Config {
     throw new ConfigError('EMPLOYEE_ID_HASH_SECRET must be at least 32 characters');
   }
 
-  const explorerUrlTemplate =
-    optional(env, 'EXPLORER_URL_TEMPLATE') ??
-    DEFAULT_EXPLORER[varaNetwork] ??
-    `https://polkadot.js.org/apps/?rpc=${encodeURIComponent(rpcUrl)}#/explorer/query/{block_hash}`;
-
   const config: Config = {
     port: int(env, 'PORT', 8080, 1),
     host: str(env, 'HOST', '0.0.0.0'),
@@ -140,7 +147,7 @@ export function loadConfig(env: Env = process.env): Config {
     varaNetwork,
     rpcUrl,
     programId: programId as `0x${string}`,
-    explorerUrlTemplate: explorerUrlTemplate === 'none' ? null : explorerUrlTemplate,
+    explorerUrlTemplate: explorerTemplate(varaNetwork, rpcUrl, optional(env, 'EXPLORER_URL_TEMPLATE')),
     gasPaymentMode,
     issuerSeed: str(env, 'ISSUER_SEED'),
     spenderSeed,

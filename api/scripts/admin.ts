@@ -3,19 +3,20 @@
  *
  *   admin deploy [--wasm <path>] [--writer <address>]... [--out <file>]
  *       Uploads the program with ISSUER_SEED as admin. Writers default to the SPENDER_SEED account.
- *       Prints the new program id as JSON (and writes it to --out when given).
+ *       Prints the new program id and where the deploy went in as JSON (and writes it to --out when given).
  *   admin add-writer <address>       (needs VARA_PROGRAM_ID)
  *   admin remove-writer <address>    (needs VARA_PROGRAM_ID)
  *   admin info                       (needs VARA_PROGRAM_ID)
  *
- * Environment: VARA_NETWORK or VARA_RPC_URL, ISSUER_SEED, optional SPENDER_SEED.
+ * Environment: VARA_NETWORK or VARA_RPC_URL, ISSUER_SEED, optional SPENDER_SEED and EXPLORER_URL_TEMPLATE.
  * Run with `npm run admin -- <command>` (development) or `node dist/scripts/admin.js <command>` (image).
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { HexString } from '@gear-js/api';
+import { explorerUrl } from '../src/app.js';
 import { VaraChain, accountHex, keyringPair } from '../src/chain.js';
-import { formatVara } from '../src/config.js';
+import { explorerTemplate, formatVara, type VaraNetwork } from '../src/config.js';
 
 const DEFAULT_RPC: Record<string, string> = {
   local: 'ws://127.0.0.1:9944',
@@ -41,7 +42,18 @@ async function main(): Promise<void> {
   const network = process.env['VARA_NETWORK']?.trim() || 'local';
   const rpcUrl = process.env['VARA_RPC_URL']?.trim() || DEFAULT_RPC[network];
   if (!rpcUrl) throw new Error(`unknown VARA_NETWORK ${network}`);
+  const template = explorerTemplate(
+    network as VaraNetwork,
+    rpcUrl,
+    process.env['EXPLORER_URL_TEMPLATE']?.trim() || null,
+  );
   const chain = await VaraChain.connect(rpcUrl);
+  /** Where a transaction went in: extrinsic hash, block and explorer link. */
+  const landed = async (sent: { txHash: string; blockHash: string }) => {
+    const header = await chain.api.rpc.chain.getHeader(sent.blockHash);
+    const ref = { extrinsic_hash: sent.txHash, block_hash: sent.blockHash, block_number: header.number.toNumber() };
+    return { ...ref, explorer_url: explorerUrl(template, ref) };
+  };
   try {
     const issuer = keyringPair(env('ISSUER_SEED'));
 
@@ -71,7 +83,7 @@ async function main(): Promise<void> {
       const after = await chain.freeBalance(issuer.address);
       const result = {
         program_id: tx.programId,
-        block_hash: sent.blockHash,
+        ...(await landed(sent)),
         admin: issuer.address,
         writers,
         network,
@@ -97,7 +109,7 @@ async function main(): Promise<void> {
     await tx.calculateGas(false, 10);
     const sent = await tx.signAndSend();
     await sent.response();
-    console.log(JSON.stringify({ ok: true, command, address, block_hash: sent.blockHash }, null, 2));
+    console.log(JSON.stringify({ ok: true, command, address, ...(await landed(sent)) }, null, 2));
   } finally {
     await chain.disconnect();
   }

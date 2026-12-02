@@ -17,7 +17,8 @@ export interface Verifier {
     programId: string,
     idempotencyKey: string,
   ): Promise<{ record: OnchainRecord | null; block: { number: number; hash: string } }>;
-  stateRootAt(blockNumber: number): Promise<string | null>;
+  /** Hash, state root and Gear block counter (pallet-gear `BlockNumber`) of block `blockNumber`. */
+  blockAt(blockNumber: number): Promise<{ hash: string; state_root: string; gear_block_height: number }>;
 }
 
 export interface FundingLike {
@@ -56,7 +57,10 @@ export function publicStatus(status: DbStatus): 'pending' | 'confirmed' | 'final
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-export function explorerUrl(template: string | null, row: EventRow): string | null {
+export function explorerUrl(
+  template: string | null,
+  row: Pick<EventRow, 'extrinsic_hash' | 'block_hash' | 'block_number'>,
+): string | null {
   if (!template || !row.block_hash || !row.extrinsic_hash) return null;
   return template
     .replaceAll('{extrinsic_hash}', row.extrinsic_hash)
@@ -125,6 +129,7 @@ export function presentDetail(row: EventRow, template: string | null) {
     onchain: {
       seq: row.onchain_seq,
       anchored_at_block: row.anchored_block,
+      gear_block_height: row.gear_block_height,
       employee_id_hash: row.employee_id_hash,
       event_type_code: row.event_type_code,
       occurred_at_unix: unixSeconds(row.occurred_at.toISOString()),
@@ -454,6 +459,17 @@ export function createApp(deps: AppDeps): Hono<Env> {
       return fail(c, 502, 'chain_query_failed', `could not read program state: ${errorMessage(err)}`, true);
     }
     const record = read.record;
+    // The program's recorded_at_block is Gear's block counter, not the block number (they differ on
+    // mainnet), so the anchoring block comes from the bridge. Check that it agrees with the program.
+    const anchoredBlock = record ? row.anchored_block : null;
+    let anchor = null;
+    if (anchoredBlock !== null) {
+      try {
+        anchor = await verifier.blockAt(anchoredBlock);
+      } catch (err) {
+        return fail(c, 502, 'chain_query_failed', `could not read block #${anchoredBlock}: ${errorMessage(err)}`, true);
+      }
+    }
     const checks = {
       stored_hash_matches_payload: recomputed === row.payload_hash,
       onchain_record_found: record !== null,
@@ -461,29 +477,36 @@ export function createApp(deps: AppDeps): Hono<Env> {
       employee_id_hash_matches: record ? record.employee_id_hash === expected.employee_id_hash : false,
       event_type_code_matches: record ? record.event_type_code === expected.event_type_code : false,
       occurred_at_matches: record ? record.occurred_at_unix === expected.occurred_at_unix : false,
+      anchored_block_matches_gear_height:
+        record !== null && anchor !== null && anchor.gear_block_height === record.recorded_at_block,
     };
     const valid = Object.values(checks).every(Boolean);
-    const stateRoot = record ? await verifier.stateRootAt(record.recorded_at_block).catch(() => null) : null;
 
     const source = `Program ${row.program_id} read with the Sails query Attest/GetRecord (Gear RPC gear_calculateReplyForHandle) at finalized block #${read.block.number} (${read.block.hash})`;
     let notes: string;
     if (!record) {
       notes = `${source}: no record for this idempotency key yet. Event status: ${publicStatus(row.status)}.`;
     } else if (valid) {
-      notes = `${source}. The on-chain payload hash equals the SHA-256 recomputed from the stored payload (RFC 8785 canonical JSON). program_state_root is the state root of block #${record.recorded_at_block}, where the record was written.`;
+      notes = `${source}. The on-chain payload hash equals the SHA-256 recomputed from the stored payload (RFC 8785 canonical JSON). program_state_root is the state root of block #${anchoredBlock}, where the record was written; the record's recorded_at_block (${record.recorded_at_block}) is Gear's block counter, which pallet-gear holds at that block.`;
     } else {
       notes = `${source}. Mismatch: ${Object.entries(checks)
         .filter(([, ok]) => !ok)
         .map(([name]) => name)
         .join(', ')}.`;
+      if (anchoredBlock === null) {
+        notes += ` The bridge has not stored the anchoring block yet. Event status: ${publicStatus(row.status)}.`;
+      } else if (anchor && !checks.anchored_block_matches_gear_height) {
+        notes += ` Gear's block counter at block #${anchoredBlock} is ${anchor.gear_block_height}, but the record says ${record.recorded_at_block}.`;
+      }
     }
 
     return c.json({
       valid,
       payload_hash_on_chain: record ? record.payload_hash.replace(/^0x/, '') : null,
       payload_hash_recomputed: recomputed,
-      anchored_at_block: record ? record.recorded_at_block : null,
-      program_state_root: stateRoot,
+      anchored_at_block: anchoredBlock,
+      program_state_root: anchor ? anchor.state_root : null,
+      gear_block_height: record ? record.recorded_at_block : null,
       notes,
       event_id: row.event_id,
       idempotency_key: row.idempotency_key,

@@ -69,7 +69,11 @@ async function main(): Promise<void> {
       const block = await chain.finalizedHead();
       return { record: await chain.getRecord(programId, key, block.hash), block };
     },
-    stateRootAt: (n) => chain.stateRootAt(n),
+    async blockAt(n) {
+      const hash = await chain.blockHashAt(n);
+      const [stateRoot, gearBlockHeight] = await Promise.all([chain.stateRootOf(hash), chain.gearBlockHeightAt(hash)]);
+      return { hash, state_root: stateRoot, gear_block_height: gearBlockHeight };
+    },
   };
 
   const app = createApp({
