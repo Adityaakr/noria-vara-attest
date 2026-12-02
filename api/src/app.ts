@@ -6,6 +6,7 @@ import { employeeIdHash, eventTypeCode, payloadHash, unixSeconds } from './canon
 import type { OnchainRecord } from './chain.js';
 import type { Config } from './config.js';
 import { mountConsole, type ConsoleFile } from './console.js';
+import type { ChainHealth } from './connection.js';
 import type { DbStatus, EventRow, EventStore, ListFilters } from './db.js';
 import { ErrorCodes, type DispatcherLike } from './dispatcher.js';
 import { RateLimiter, decodeCursor, encodeCursor, matchToken } from './http-util.js';
@@ -47,6 +48,8 @@ export interface AppDeps {
   statusInfo?: () => Promise<Record<string, unknown>>;
   /** Web console files (see console.ts), served at `/`. Omitted: no console. */
   consoleFiles?: Map<string, ConsoleFile>;
+  /** Vara connection health; GET /health answers 503 while it is down. */
+  chainHealth?: () => ChainHealth;
 }
 
 type Env = { Variables: { client: string } };
@@ -191,12 +194,23 @@ export function createApp(deps: AppDeps): Hono<Env> {
   app.notFound((c) => fail(c, 404, 'not_found', 'route not found', false));
 
   app.get('/health', async (c) => {
-    try {
-      await store.pool.query('SELECT 1');
-      return c.json({ status: 'ok' });
-    } catch {
-      return c.json({ status: 'degraded', database: 'unreachable' }, 503);
-    }
+    const database = await store.pool.query('SELECT 1').then(
+      () => 'ok' as const,
+      () => 'unreachable' as const,
+    );
+    const chain = deps.chainHealth?.();
+    if (database === 'ok' && (!chain || chain.connected)) return c.json({ status: 'ok' });
+    return c.json(
+      {
+        status: 'degraded',
+        database,
+        ...(chain && {
+          chain: chain.connected ? 'connected' : 'unreachable',
+          chain_unreachable_since: chain.unhealthy_since,
+        }),
+      },
+      503,
+    );
   });
 
   const openApi = openApiDocument(config);

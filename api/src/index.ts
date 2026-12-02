@@ -42,8 +42,8 @@ async function main(): Promise<void> {
 
   const issuer = keyringPair(config.issuerSeed);
   const spender = config.gasPaymentMode === 'voucher' ? keyringPair(config.spenderSeed!) : issuer;
-  const issuerQueue = new SignerQueue(chain.api, issuer);
-  const senderQueue = config.gasPaymentMode === 'voucher' ? new SignerQueue(chain.api, spender) : issuerQueue;
+  const issuerQueue = new SignerQueue(chain, issuer);
+  const senderQueue = config.gasPaymentMode === 'voucher' ? new SignerQueue(chain, spender) : issuerQueue;
 
   const info = await chain.info(config.programId);
   const senderHex = accountHex(spender.address).toLowerCase();
@@ -66,6 +66,20 @@ async function main(): Promise<void> {
   dispatcher.start();
   const fundingTimer = setInterval(() => void funding.refresh(), 60_000);
 
+  // Rebuild the Vara connection when it stops answering (for example after a network outage).
+  // Transactions still waiting on the old client are retried; after any outage the funding data
+  // is re-read and queued events go out at once.
+  chain.onReconnect(() => {
+    issuerQueue.abandonStale();
+    senderQueue.abandonStale();
+  });
+  chain.onRecover(() => {
+    funding.invalidate();
+    void funding.refresh();
+    dispatcher.kick();
+  });
+  chain.startWatchdog();
+
   const verifier: Verifier = {
     async readRecord(programId, key) {
       const block = await chain.finalizedHead();
@@ -85,10 +99,22 @@ async function main(): Promise<void> {
     funding,
     verifier,
     consoleFiles: loadConsoleFiles(packagePath('web')),
+    chainHealth: () => chain.health(),
     statusInfo: async () => {
+      const health = chain.health();
+      if (!health.connected) {
+        // Chain reads would only fail: report the outage and the last known funding (see checked_at).
+        return {
+          gas_payment_mode: config.gasPaymentMode,
+          chain: health,
+          funding: funding.status(),
+          inflight: dispatcher.inflightCount,
+        };
+      }
       await funding.refreshIfStale(5_000);
       return {
         gas_payment_mode: config.gasPaymentMode,
+        chain: health,
         funding: funding.status(),
         inflight: dispatcher.inflightCount,
         best_block: await chain.bestNumber(),

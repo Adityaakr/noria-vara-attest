@@ -58,6 +58,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  *   resubmission of an already anchored event only returns the original record.
  * - A separate loop marks events `finalized` once their block is finalized, and re-queues
  *   events whose block was dropped by a fork.
+ * - While the chain connection is down, neither loop touches events: queued events keep their
+ *   attempts for when the chain is back, however long the outage lasts.
  */
 export class Dispatcher implements DispatcherLike {
   private readonly bus = new EventEmitter();
@@ -122,7 +124,7 @@ export class Dispatcher implements DispatcherLike {
     while (!this.stopped) {
       try {
         const free = this.config.maxInflight - this.inflight.size;
-        if (free > 0) {
+        if (free > 0 && this.chain.health().connected) {
           const rows = await this.store.claimDue(free);
           for (const row of rows) {
             this.inflight.add(row.event_id);
@@ -304,6 +306,10 @@ export class Dispatcher implements DispatcherLike {
   private async finalityLoop(): Promise<void> {
     let lastFinalized = -1;
     while (!this.stopped) {
+      if (!this.chain.health().connected) {
+        await sleep(2_000); // the connection watchdog reports and repairs it
+        continue;
+      }
       try {
         const finalized = await this.chain.finalizedHead();
         if (finalized.number !== lastFinalized) {

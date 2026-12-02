@@ -757,6 +757,13 @@ Candidates: `SELECT event_id FROM events WHERE attempts > 1 AND gear_block_heigh
 
 See [Monitoring](#monitoring).
 
+`/health` (no token) answers `200` when the database and the Vara node are reachable, and `503`
+otherwise (for example `{"status":"degraded","database":"ok","chain":"unreachable",...}`). `/v1/status`
+shows the gas mode, the Vara connection (`chain`: `connected`, `unhealthy_since`, `reconnects`,
+`last_error`), the issuer and voucher balances, whether funding is low or exhausted, the queue by
+status, the latest and finalized block, and the number of records in the program. Point monitoring
+at it. While the node is unreachable, `funding` is the last value read (see `funding.checked_at`).
+
 ### Web console and OpenAPI
 
 The bridge serves a web console at `/` on the same origin as the API, so its URL is all a reader needs.
@@ -919,6 +926,15 @@ that fills the log is kept out of the normal run:
   it is retried later as `voucher_exhausted`.
 - **Finality.** A background loop marks events `finalized` once their block is final, and requeues
   any event whose block was replaced by a fork.
+- **Lost node connection.** The bridge probes the Vara node every 5 s. If the node does not answer
+  for 30 s (a network or DNS outage, a node restart), the bridge opens a new connection, retrying
+  with backoff up to once a minute, for as long as the outage lasts. No process restart or supervisor
+  is needed for this. (The polkadot provider's own reconnect can stall for good after failed
+  attempts on Node's WebSocket.) While the node is down, `/health` answers `503`, queued events wait
+  without using up attempts, and new events are accepted and queued. Once the node answers again,
+  funding is re-read and the queue resumes. Transactions that were waiting on the old connection are
+  retried, and the program's idempotency keeps them from being recorded twice.
+  `scripts/e2e-local.sh` checks this by cutting the API's connection through a proxy for 45 s.
 - **Restarts.** Events in flight when the process stops are picked up again on start. Nothing is
   lost: an event is stored in Postgres before anything is sent.
 - **One instance.** Only one bridge process may send for a database (a Postgres advisory lock enforces

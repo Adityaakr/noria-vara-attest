@@ -8,6 +8,7 @@ import { u8aToHex } from '@polkadot/util';
 import { cryptoWaitReady, mnemonicGenerate } from '@polkadot/util-crypto';
 import { SailsProgram } from 'sails-js';
 import { SailsIdlParser } from 'sails-js/parser';
+import { ChainConnection, describeError, withTimeout, type ChainHealth, type ConnectionOptions } from './connection.js';
 import { packagePath } from './paths.js';
 
 export type Extrinsic = SubmittableExtrinsic<'promise', ISubmittableResult>;
@@ -98,9 +99,14 @@ function looksLikeFundsError(message: string): boolean {
 export class SignerQueue {
   private tail: Promise<unknown> = Promise.resolve();
   private nextNonce: number | null = null;
+  /** The client `nextNonce` was read through; a rebuilt connection asks the node again. */
+  private nonceApi: GearApi | null = null;
+  /** Inclusion waits in progress, with the client whose subscription they wait on. */
+  private readonly waiting = new Set<{ api: GearApi; abandon: () => void }>();
 
   constructor(
-    private readonly api: GearApi,
+    /** Gives the current client, which changes when the connection is rebuilt. */
+    private readonly chain: { readonly api: GearApi },
     readonly pair: KeyringPair,
     private readonly inclusionTimeoutMs = 120_000,
   ) {}
@@ -117,9 +123,23 @@ export class SignerQueue {
     return result;
   }
 
+  /**
+   * Ends the inclusion waits that listen through a client that was replaced: its subscriptions will
+   * never report. The callers retry; the program is idempotent, so a transaction that did land is
+   * not recorded twice (the retry gets the original record back).
+   */
+  abandonStale(): void {
+    for (const waiter of [...this.waiting]) if (waiter.api !== this.chain.api) waiter.abandon();
+  }
+
   private async signAndSubmit(tx: Extrinsic): Promise<{ txHash: string; included: Promise<Inclusion> }> {
+    const api = this.chain.api;
+    if (api !== this.nonceApi) {
+      this.nextNonce = null;
+      this.nonceApi = api;
+    }
     if (this.nextNonce === null) {
-      this.nextNonce = (await this.api.rpc.system.accountNextIndex(this.pair.address)).toNumber();
+      this.nextNonce = (await api.rpc.system.accountNextIndex(this.pair.address)).toNumber();
     }
     const nonce = this.nextNonce;
     let settle!: { resolve: (i: Omit<Inclusion, 'blockNumber'>) => void; reject: (e: Error) => void };
@@ -128,9 +148,26 @@ export class SignerQueue {
     });
     let unsubscribe: (() => void) | null = null;
     let done = false;
+    const waiter = {
+      api,
+      abandon: () => {
+        if (done) return;
+        clearTimeout(timer);
+        finish();
+        this.nextNonce = null;
+        settle.reject(
+          new SubmissionError('the connection to the node was rebuilt before the transaction was in a block'),
+        );
+      },
+    };
     const finish = () => {
       done = true;
-      unsubscribe?.();
+      this.waiting.delete(waiter);
+      try {
+        unsubscribe?.();
+      } catch {
+        // the old client may already be closed
+      }
     };
     const timer = setTimeout(() => {
       if (!done) {
@@ -138,6 +175,7 @@ export class SignerQueue {
         settle.reject(new SubmissionError(`not included within ${this.inclusionTimeoutMs} ms`));
       }
     }, this.inclusionTimeoutMs);
+    this.waiting.add(waiter);
 
     try {
       unsubscribe = await tx.signAndSend(this.pair, { nonce }, (result) => {
@@ -152,7 +190,7 @@ export class SignerQueue {
           let dispatchError: string | null = null;
           if (result.dispatchError) {
             if (result.dispatchError.isModule) {
-              const meta = this.api.registry.findMetaError(result.dispatchError.asModule);
+              const meta = api.registry.findMetaError(result.dispatchError.asModule);
               dispatchError = `${meta.section}.${meta.name}`;
             } else {
               dispatchError = result.dispatchError.toString();
@@ -175,6 +213,7 @@ export class SignerQueue {
     } catch (err) {
       clearTimeout(timer);
       done = true;
+      this.waiting.delete(waiter);
       this.nextNonce = null;
       const message = err instanceof Error ? err.message : String(err);
       throw new SubmissionError(`submission rejected: ${message}`, looksLikeFundsError(message));
@@ -182,7 +221,7 @@ export class SignerQueue {
     this.nextNonce = nonce + 1;
 
     const included = inBlock.then(async (partial) => {
-      const header = await this.api.rpc.chain.getHeader(partial.blockHash);
+      const header = await api.rpc.chain.getHeader(partial.blockHash);
       return { ...partial, blockNumber: header.number.toNumber() };
     });
     included.catch(() => undefined); // callers may stop listening; avoid unhandled rejections
@@ -231,24 +270,81 @@ export async function locateAnchorBlock(
   return { number: n, hash };
 }
 
-/** Connection to Vara plus the Sails program interface. */
+/**
+ * Opens a GearApi on `rpcUrl`, ready within `timeoutMs` or closed again. Without the timeout,
+ * `GearApi.create` waits forever while the node is unreachable.
+ */
+async function openGearApi(rpcUrl: string, timeoutMs: number): Promise<GearApi> {
+  const api = new GearApi({ providerAddress: rpcUrl, noInitWarn: true });
+  try {
+    await withTimeout(api.isReadyOrError, timeoutMs, `no connection to ${rpcUrl} within ${timeoutMs} ms`);
+    return api;
+  } catch (err) {
+    await api.disconnect().catch(() => undefined);
+    throw new Error(describeError(err));
+  }
+}
+
+/**
+ * Connection to Vara plus the Sails program interface.
+ *
+ * `api` is the current client. After `startWatchdog()`, the connection is probed and the client
+ * replaced when the chain stops answering (see ChainConnection), so read `api` at the time of use
+ * rather than keeping it.
+ */
 export class VaraChain {
   private readonly programs = new Map<string, SailsProgram>();
   private readonly replyCache = new Map<string, Promise<Map<string, ReplyInfo>>>();
   private bestCache: { at: number; value: number } | null = null;
 
   private constructor(
-    readonly api: GearApi,
+    private readonly connection: ChainConnection<GearApi>,
     private readonly idlDoc: ReturnType<SailsIdlParser['parse']>,
-  ) {}
+  ) {
+    connection.onReconnect(() => {
+      // Program interfaces are bound to the old client; cached reads are refetched.
+      this.programs.clear();
+      this.replyCache.clear();
+      this.bestCache = null;
+    });
+  }
 
-  static async connect(rpcUrl: string, idl = loadIdl()): Promise<VaraChain> {
+  /** Connects to `rpcUrl`, retrying with capped backoff until the node answers. */
+  static async connect(rpcUrl: string, idl = loadIdl(), opts: Partial<ConnectionOptions> = {}): Promise<VaraChain> {
     await cryptoWaitReady();
     const parser = new SailsIdlParser();
     await parser.init();
     const doc = parser.parse(idl);
-    const api = await GearApi.create({ providerAddress: rpcUrl, noInitWarn: true });
-    return new VaraChain(api, doc);
+    const connection = await ChainConnection.create(
+      () => openGearApi(rpcUrl, opts.openTimeoutMs ?? 20_000),
+      (api) => api.rpc.chain.getFinalizedHead(),
+      opts,
+      'Vara',
+    );
+    return new VaraChain(connection, doc);
+  }
+
+  get api(): GearApi {
+    return this.connection.api;
+  }
+
+  /** Starts probing the connection and rebuilding it when the chain stops answering. */
+  startWatchdog(): void {
+    this.connection.start();
+  }
+
+  health(): ChainHealth {
+    return this.connection.health();
+  }
+
+  /** Called after the connection was rebuilt. */
+  onReconnect(fn: () => void): void {
+    this.connection.onReconnect(fn);
+  }
+
+  /** Called when the chain answers again after an outage (rebuilt or not). */
+  onRecover(fn: () => void): void {
+    this.connection.onRecover(fn);
   }
 
   /** Program interface bound to `programId` (cached per id). */
@@ -404,17 +500,24 @@ export class VaraChain {
   ): Promise<ReplyInfo & { block: BlockRef }> {
     const deadline = Date.now() + timeoutMs;
     let n = fromBlock;
+    let lastError: string | null = null;
     while (Date.now() < deadline) {
-      const best = await this.bestNumber();
-      while (n <= best) {
-        const hash = await this.blockHashAt(n);
-        const reply = (await this.repliesInBlock(hash)).get(messageId);
-        if (reply) return { ...reply, block: { number: n, hash } };
-        n += 1;
+      try {
+        const best = await this.bestNumber();
+        while (n <= best) {
+          const hash = await this.blockHashAt(n);
+          const reply = (await this.repliesInBlock(hash)).get(messageId);
+          if (reply) return { ...reply, block: { number: n, hash } };
+          n += 1;
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err); // the connection may come back
       }
       await sleep(1000);
     }
-    throw new SubmissionError(`no reply to message ${messageId} within ${timeoutMs} ms`);
+    throw new SubmissionError(
+      `no reply to message ${messageId} within ${timeoutMs} ms${lastError ? ` (last error: ${lastError})` : ''}`,
+    );
   }
 
   decodeRecordReply(programId: string, reply: ReplyInfo): DecodedReply {
@@ -478,8 +581,9 @@ export class VaraChain {
     return this.api.program.exists(programId as HexString);
   }
 
+  /** Stops the watchdog and closes the connection. */
   async disconnect(): Promise<void> {
-    await this.api.disconnect();
+    await this.connection.stop();
   }
 }
 
