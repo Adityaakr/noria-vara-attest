@@ -164,7 +164,7 @@ Every `/v1` route needs `Authorization: Bearer <token>`. Errors share one shape:
 | 409 | `idempotency_conflict` | The key was already used with a different payload (`payload_hash` is the stored one, `submitted_payload_hash` yours). |
 | 429 | `rate_limited` | Too many requests; see `Retry-After`. |
 | 502 | `chain_submission_failed` | The chain write has not worked yet. The bridge keeps retrying; posting again is safe. `retryable: false` only if the program refused the event. |
-| 503 | `voucher_exhausted` | No VARA left to pay gas. Alert operations (see the runbook). Nothing was stored. |
+| 503 | `voucher_exhausted` | No VARA left to pay gas. Alert operations (see the runbook). Without an `event_id` nothing was stored; with one, the event is queued and the bridge keeps retrying it. Posting again is safe. |
 
 ### POST /v1/saveevent
 
@@ -451,8 +451,9 @@ in the bridge:
 - prolongs the voucher before it expires, issues a new one if it is gone, and returns the balance of
   expired vouchers to the issuer;
 - marks funding as exhausted when the voucher cannot pay for one more message and the issuer cannot
-  top it up. New events then get `503 voucher_exhausted` and are not stored. Events accepted
-  before that keep being retried with backoff (for about two hours with the default `MAX_ATTEMPTS`
+  top it up. New events then get `503 voucher_exhausted` and are not stored. An event accepted just
+  before funding ran out can also get `503 voucher_exhausted`, but with its `event_id`: it is stored
+  and queued. Events accepted before that keep being retried with backoff (for about two hours with the default `MAX_ATTEMPTS`
   and `RETRY_MAX_MS`). After that they are marked failed, and posting them again revives them.
 
 `GAS_PAYMENT_MODE=direct` skips the voucher: the issuer signs and pays for every message itself
