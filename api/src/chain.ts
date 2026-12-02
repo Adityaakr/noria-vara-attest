@@ -1,0 +1,416 @@
+import { readFileSync } from 'node:fs';
+import { GearApi, ReplyCode, type HexString } from '@gear-js/api';
+import { Keyring } from '@polkadot/keyring';
+import type { KeyringPair } from '@polkadot/keyring/types';
+import type { SubmittableExtrinsic } from '@polkadot/api/types';
+import type { ISubmittableResult } from '@polkadot/types/types';
+import { u8aToHex } from '@polkadot/util';
+import { cryptoWaitReady } from '@polkadot/util-crypto';
+import { SailsProgram } from 'sails-js';
+import { SailsIdlParser } from 'sails-js/parser';
+import { packagePath } from './paths.js';
+
+export type Extrinsic = SubmittableExtrinsic<'promise', ISubmittableResult>;
+
+/** Vara addresses use SS58 prefix 137. */
+export const VARA_SS58 = 137;
+
+/** A record as stored by the program (see program/app/src/lib.rs). */
+export interface OnchainRecord {
+  seq: number;
+  payload_hash: string; // 0x-prefixed
+  occurred_at_unix: number;
+  employee_id_hash: string; // 0x-prefixed
+  event_type_code: number;
+  recorded_at_block: number;
+  recorded_at_ms: number;
+}
+
+export interface RecordOutcome {
+  seq: number;
+  recorded_at_block: number;
+  already_recorded: boolean;
+}
+
+/** Program error variants (AttestError), lower camel case as decoded by sails-js. */
+export interface ProgramError {
+  kind: 'unauthorized' | 'hashMismatch' | 'invalidKey' | 'tooManyWriters' | string;
+  existingPayloadHash?: string;
+}
+
+export type DecodedReply =
+  | { ok: true; outcome: RecordOutcome }
+  | { ok: false; programError: ProgramError | null; reason: string };
+
+export interface Inclusion {
+  blockHash: string;
+  blockNumber: number;
+  extrinsicHash: string;
+  messageId: string | null;
+  /** Set when the extrinsic itself failed (for example a voucher error). */
+  dispatchError: string | null;
+}
+
+/** The node refused the transaction or dropped it from the pool. Safe to retry. */
+export class SubmissionError extends Error {
+  constructor(
+    message: string,
+    /** True when the error says the payer cannot pay fees (empty voucher or wallet). */
+    readonly insufficientFunds = false,
+  ) {
+    super(message);
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function keyringPair(seed: string): KeyringPair {
+  const keyring = new Keyring({ type: 'sr25519', ss58Format: VARA_SS58 });
+  return keyring.addFromUri(seed);
+}
+
+/** Loads the program IDL that ships with the API (api/idl/noria_attest.idl). */
+export function loadIdl(): string {
+  return readFileSync(packagePath('idl/noria_attest.idl'), 'utf8');
+}
+
+function looksLikeFundsError(message: string): boolean {
+  return /inability to pay|balance too low|insufficient|BalanceTooLow|Payment|1010/i.test(message);
+}
+
+/**
+ * Signs and submits extrinsics for one account, one at a time, with locally tracked nonces.
+ * Submissions are serialized (nonce safety) but do not wait for inclusion, so several
+ * transactions can sit in the same block.
+ */
+export class SignerQueue {
+  private tail: Promise<unknown> = Promise.resolve();
+  private nextNonce: number | null = null;
+
+  constructor(
+    private readonly api: GearApi,
+    readonly pair: KeyringPair,
+    private readonly inclusionTimeoutMs = 120_000,
+  ) {}
+
+  get address(): string {
+    return this.pair.address;
+  }
+
+  /** Resolves when the node accepted the transaction; `included` resolves when it is in a block. */
+  submit(tx: Extrinsic): Promise<{ txHash: string; included: Promise<Inclusion> }> {
+    const run = () => this.signAndSubmit(tx);
+    const result = this.tail.then(run, run);
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
+
+  private async signAndSubmit(tx: Extrinsic): Promise<{ txHash: string; included: Promise<Inclusion> }> {
+    if (this.nextNonce === null) {
+      this.nextNonce = (await this.api.rpc.system.accountNextIndex(this.pair.address)).toNumber();
+    }
+    const nonce = this.nextNonce;
+    let settle!: { resolve: (i: Omit<Inclusion, 'blockNumber'>) => void; reject: (e: Error) => void };
+    const inBlock = new Promise<Omit<Inclusion, 'blockNumber'>>((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    let unsubscribe: (() => void) | null = null;
+    let done = false;
+    const finish = () => {
+      done = true;
+      unsubscribe?.();
+    };
+    const timer = setTimeout(() => {
+      if (!done) {
+        finish();
+        settle.reject(new SubmissionError(`not included within ${this.inclusionTimeoutMs} ms`));
+      }
+    }, this.inclusionTimeoutMs);
+
+    try {
+      unsubscribe = await tx.signAndSend(this.pair, { nonce }, (result) => {
+        if (done) return;
+        const { status } = result;
+        if (status.isInBlock) {
+          clearTimeout(timer);
+          finish();
+          const queued = result.events.find(({ event }) => event.section === 'gear' && event.method === 'MessageQueued');
+          let dispatchError: string | null = null;
+          if (result.dispatchError) {
+            if (result.dispatchError.isModule) {
+              const meta = this.api.registry.findMetaError(result.dispatchError.asModule);
+              dispatchError = `${meta.section}.${meta.name}`;
+            } else {
+              dispatchError = result.dispatchError.toString();
+            }
+          }
+          settle.resolve({
+            blockHash: status.asInBlock.toHex(),
+            extrinsicHash: result.txHash.toHex(),
+            messageId: queued ? (queued.event.data[0] as unknown as { toHex(): string }).toHex() : null,
+            dispatchError,
+          });
+        } else if (status.isInvalid || status.isDropped || status.isUsurped) {
+          clearTimeout(timer);
+          finish();
+          this.nextNonce = null; // a nonce gap is possible: ask the node again next time
+          settle.reject(new SubmissionError(`transaction ${status.type.toLowerCase()} by the node`));
+        }
+      });
+      if (done) unsubscribe();
+    } catch (err) {
+      clearTimeout(timer);
+      done = true;
+      this.nextNonce = null;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new SubmissionError(`submission rejected: ${message}`, looksLikeFundsError(message));
+    }
+    this.nextNonce = nonce + 1;
+
+    const included = inBlock.then(async (partial) => {
+      const header = await this.api.rpc.chain.getHeader(partial.blockHash);
+      return { ...partial, blockNumber: header.number.toNumber() };
+    });
+    included.catch(() => undefined); // callers may stop listening; avoid unhandled rejections
+    return { txHash: tx.hash.toHex(), included };
+  }
+}
+
+interface ReplyInfo {
+  payload: HexString;
+  code: Uint8Array;
+}
+
+/** Connection to Vara plus the Sails program interface. */
+export class VaraChain {
+  private readonly programs = new Map<string, SailsProgram>();
+  private readonly replyCache = new Map<string, Promise<Map<string, ReplyInfo>>>();
+  private bestCache: { at: number; value: number } | null = null;
+
+  private constructor(
+    readonly api: GearApi,
+    private readonly idlDoc: ReturnType<SailsIdlParser['parse']>,
+  ) {}
+
+  static async connect(rpcUrl: string, idl = loadIdl()): Promise<VaraChain> {
+    await cryptoWaitReady();
+    const parser = new SailsIdlParser();
+    await parser.init();
+    const doc = parser.parse(idl);
+    const api = await GearApi.create({ providerAddress: rpcUrl, noInitWarn: true });
+    return new VaraChain(api, doc);
+  }
+
+  /** Program interface bound to `programId` (cached per id). */
+  program(programId: string): SailsProgram {
+    let program = this.programs.get(programId);
+    if (!program) {
+      program = new SailsProgram(this.idlDoc);
+      program.setApi(this.api);
+      program.setProgramId(programId as HexString);
+      this.programs.set(programId, program);
+    }
+    return program;
+  }
+
+  private attest(programId: string) {
+    const service = this.program(programId).services['Attest'];
+    if (!service) throw new Error('IDL has no Attest service');
+    return service;
+  }
+
+  encodeRecordTimeEvent(
+    programId: string,
+    args: { idempotencyKey: string; payloadHash: string; occurredAtUnix: number; employeeIdHash: string; eventTypeCode: number },
+  ): HexString {
+    const fn = this.attest(programId).functions['RecordTimeEvent'];
+    if (!fn) throw new Error('IDL has no RecordTimeEvent');
+    return fn.encodePayload(
+      args.idempotencyKey,
+      `0x${args.payloadHash}`,
+      args.occurredAtUnix,
+      `0x${args.employeeIdHash}`,
+      args.eventTypeCode,
+    );
+  }
+
+  /** Minimum gas for the message from `source`, plus a 20% margin (unused gas is refunded). */
+  async estimateGas(source: string, programId: string, payload: HexString): Promise<bigint> {
+    const gas = await this.api.program.calculateGas.handle(
+      u8aToHex(keyringDecode(source)),
+      programId as HexString,
+      payload,
+      0,
+      false,
+    );
+    return (gas.min_limit.toBigInt() * 12n) / 10n;
+  }
+
+  /** `gear.sendMessage`, wrapped in `gearVoucher.call` when a voucher id is given. */
+  messageTx(programId: string, payload: HexString, gasLimit: bigint, voucherId: string | null): Extrinsic {
+    const tx = this.api.message.send({ destination: programId as HexString, payload, gasLimit, value: 0 });
+    return voucherId ? this.api.voucher.call(voucherId, { SendMessage: tx }) : tx;
+  }
+
+  async bestNumber(): Promise<number> {
+    const now = Date.now();
+    if (this.bestCache && now - this.bestCache.at < 500) return this.bestCache.value;
+    const value = (await this.api.rpc.chain.getHeader()).number.toNumber();
+    this.bestCache = { at: now, value };
+    return value;
+  }
+
+  async finalizedHead(): Promise<{ number: number; hash: string }> {
+    const hash = await this.api.rpc.chain.getFinalizedHead();
+    const header = await this.api.rpc.chain.getHeader(hash);
+    return { number: header.number.toNumber(), hash: hash.toHex() };
+  }
+
+  /** Hash of block `n` on the current best chain (or finalized chain for n <= finalized). */
+  async blockHashAt(n: number): Promise<string> {
+    return (await this.api.rpc.chain.getBlockHash(n)).toHex();
+  }
+
+  async stateRootAt(n: number): Promise<string> {
+    const header = await this.api.rpc.chain.getHeader(await this.blockHashAt(n));
+    return header.stateRoot.toHex();
+  }
+
+  async freeBalance(address: string): Promise<bigint> {
+    return (await this.api.balance.findOut(address)).toBigInt();
+  }
+
+  /** Program replies found in a block, keyed by the id of the message they answer. */
+  private repliesInBlock(blockHash: string): Promise<Map<string, ReplyInfo>> {
+    let cached = this.replyCache.get(blockHash);
+    if (!cached) {
+      cached = this.api.query.system.events.at(blockHash).then((records) => {
+        const replies = new Map<string, ReplyInfo>();
+        for (const { event } of records) {
+          if (event.section !== 'gear' || event.method !== 'UserMessageSent') continue;
+          const message = (event.data as unknown as { message: UserMessage }).message;
+          if (message.details.isSome) {
+            const details = message.details.unwrap();
+            replies.set(details.to.toHex(), { payload: message.payload.toHex(), code: details.code.toU8a() });
+          }
+        }
+        return replies;
+      });
+      cached.catch(() => this.replyCache.delete(blockHash));
+      this.replyCache.set(blockHash, cached);
+      if (this.replyCache.size > 256) {
+        const oldest = this.replyCache.keys().next().value;
+        if (oldest) this.replyCache.delete(oldest);
+      }
+    }
+    return cached;
+  }
+
+  /** Waits for the program's reply to `messageId`, scanning blocks from `fromBlock`. */
+  async waitForReply(messageId: string, fromBlock: number, timeoutMs = 60_000): Promise<ReplyInfo> {
+    const deadline = Date.now() + timeoutMs;
+    let n = fromBlock;
+    while (Date.now() < deadline) {
+      const best = await this.bestNumber();
+      while (n <= best) {
+        const reply = (await this.repliesInBlock(await this.blockHashAt(n))).get(messageId);
+        if (reply) return reply;
+        n += 1;
+      }
+      await sleep(1000);
+    }
+    throw new SubmissionError(`no reply to message ${messageId} within ${timeoutMs} ms`);
+  }
+
+  decodeRecordReply(programId: string, reply: ReplyInfo): DecodedReply {
+    const code = new ReplyCode(reply.code, this.api.specVersion);
+    const program = this.program(programId);
+    if (code.isSuccess) {
+      const decoded = program.decodeReply(reply.payload) as { kind: string; result?: Record<string, unknown> };
+      if (decoded.kind === 'reply' && decoded.result) {
+        return {
+          ok: true,
+          outcome: {
+            seq: Number(decoded.result['seq']),
+            recorded_at_block: Number(decoded.result['recorded_at_block']),
+            already_recorded: Boolean(decoded.result['already_recorded']),
+          },
+        };
+      }
+      return { ok: false, programError: null, reason: 'unexpected reply payload' };
+    }
+    if (code.isError && code.errorReason.isExecution && code.errorReason.executionReason.isUserspacePanic) {
+      const decoded = program.decodeError(reply.payload) as { kind: string; error?: unknown };
+      if (decoded.kind === 'error') {
+        const programError = toProgramError(decoded.error);
+        return { ok: false, programError, reason: `program error: ${programError.kind}` };
+      }
+    }
+    return { ok: false, programError: null, reason: code.asString };
+  }
+
+  /** Reads the program's record for `key` at `blockHash` (latest block when omitted). */
+  async getRecord(programId: string, key: string, blockHash?: string): Promise<OnchainRecord | null> {
+    const query = this.attest(programId).queries['GetRecord'];
+    if (!query) throw new Error('IDL has no GetRecord');
+    const builder = query<Record<string, unknown> | null>(key);
+    if (blockHash) builder.atBlock(blockHash as HexString);
+    const raw = await builder.call();
+    if (!raw) return null;
+    return {
+      seq: Number(raw['seq']),
+      payload_hash: String(raw['payload_hash']).toLowerCase(),
+      occurred_at_unix: Number(raw['occurred_at_unix']),
+      employee_id_hash: String(raw['employee_id_hash']).toLowerCase(),
+      event_type_code: Number(raw['event_type_code']),
+      recorded_at_block: Number(raw['recorded_at_block']),
+      recorded_at_ms: Number(raw['recorded_at_ms']),
+    };
+  }
+
+  async info(programId: string): Promise<{ admin: string; writers: string[]; total_records: number }> {
+    const query = this.attest(programId).queries['Info'];
+    if (!query) throw new Error('IDL has no Info');
+    const raw = await query<Record<string, unknown>>().call();
+    return {
+      admin: String(raw['admin']).toLowerCase(),
+      writers: (raw['writers'] as string[]).map((w) => String(w).toLowerCase()),
+      total_records: Number(raw['total_records']),
+    };
+  }
+
+  async programExists(programId: string): Promise<boolean> {
+    return this.api.program.exists(programId as HexString);
+  }
+
+  async disconnect(): Promise<void> {
+    await this.api.disconnect();
+  }
+}
+
+interface UserMessage {
+  payload: { toHex(): HexString };
+  details: { isSome: boolean; unwrap(): { to: { toHex(): string }; code: { toU8a(): Uint8Array } } };
+}
+
+function toProgramError(raw: unknown): ProgramError {
+  if (typeof raw === 'string') return { kind: raw.charAt(0).toLowerCase() + raw.slice(1) };
+  if (raw && typeof raw === 'object') {
+    const [variant, value] = Object.entries(raw)[0] ?? ['unknown', null];
+    const kind = variant.charAt(0).toLowerCase() + variant.slice(1);
+    const existing = (value as Record<string, unknown> | null)?.['existing_payload_hash'];
+    return existing ? { kind, existingPayloadHash: String(existing).toLowerCase() } : { kind };
+  }
+  return { kind: 'unknown' };
+}
+
+/** Public key bytes of an SS58 address or 0x hex account id. */
+function keyringDecode(address: string): Uint8Array {
+  const keyring = new Keyring({ ss58Format: VARA_SS58 });
+  return keyring.decodeAddress(address);
+}
+
+/** 0x hex account id of an SS58 address. */
+export function accountHex(address: string): string {
+  return u8aToHex(keyringDecode(address));
+}
