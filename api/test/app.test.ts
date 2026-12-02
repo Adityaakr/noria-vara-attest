@@ -211,7 +211,23 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     dispatcher.mode = 'exhausted';
     const queued = await post(punch(2006));
     assert.equal(queued.status, 503);
+    const queuedBody = (await queued.json()) as Record<string, any>;
+    assert.match(queuedBody['event_id'], /^[0-9a-f-]{36}$/);
     dispatcher.mode = 'finalize';
+
+    await store.markFailed(queuedBody['event_id'], 'chain_submission_failed', 'gave up after retries');
+    accepting = false;
+    const stillFailed = await post(punch(2006));
+    accepting = true;
+    assert.equal(stillFailed.status, 503);
+    const stillFailedBody = (await stillFailed.json()) as Record<string, any>;
+    assert.equal(stillFailedBody['code'], 'voucher_exhausted');
+    assert.equal(stillFailedBody['event_id'], queuedBody['event_id']);
+    assert.equal((await store.getByKey('noria:hr:time_entry:2006:v1'))?.status, 'failed');
+
+    const revived = await post(punch(2006));
+    assert.equal(revived.status, 200);
+    assert.equal(((await revived.json()) as Record<string, any>)['event_id'], queuedBody['event_id']);
   });
 
   it('answers 409 when the program already holds another hash for the key', async () => {

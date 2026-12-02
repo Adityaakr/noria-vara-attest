@@ -351,6 +351,11 @@ export function createApp(deps: AppDeps): Hono<Env> {
           ErrorCodes.voucherExhausted,
           'gas funding is exhausted; the issuer wallet needs VARA',
           true,
+          {
+            event_id: row.event_id,
+            idempotency_key: row.idempotency_key,
+            poll_url: `/v1/events/${row.event_id}`,
+          },
         );
       }
       await store.revive(row.event_id);
