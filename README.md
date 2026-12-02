@@ -313,6 +313,10 @@ Gear's own block counter, not the block number: on Vara mainnet it is 700 lower.
 `anchored_block_matches_gear_height` check confirms that Gear's counter at `anchored_at_block`
 equals it. `payload_hash_on_chain`
 and `payload_hash_recomputed` are plain hex like `payload_hash`.
+After upgrading to this version, legacy events confirmed via retry or delayed execution may verify
+as invalid: re-check them with `GET /v1/events/{id}/verify`; for any with
+`anchored_block_matches_gear_height: false` (all other checks true) the record itself is intact.
+Candidates: `SELECT event_id FROM events WHERE attempts > 1 AND gear_block_height IS NOT NULL`.
 
 ### GET /v1/status and GET /health
 
