@@ -4,7 +4,7 @@
  */
 import type { Config } from './config.js';
 
-export type OpenApiOptions = Pick<Config, 'varaNetwork' | 'programId' | 'explorerUrlTemplate'>;
+export type OpenApiOptions = Pick<Config, 'varaNetwork' | 'programId'>;
 
 const SUBSCAN: Record<string, string> = {
   mainnet: 'https://vara.subscan.io',
@@ -197,7 +197,6 @@ export function openApiDocument(opts: OpenApiOptions) {
       vara_network: opts.varaNetwork,
       program_id: opts.programId,
       program_explorer_url: programUrl,
-      explorer_url_template: opts.explorerUrlTemplate,
     },
     tags: [
       { name: 'Events', description: 'Record, list and read HR time events.' },

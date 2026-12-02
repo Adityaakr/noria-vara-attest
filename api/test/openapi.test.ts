@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp, type AppDeps } from '../src/app.js';
 import { payloadHash } from '../src/canonical.js';
-import { CONSOLE_CSP, loadConsoleFiles } from '../src/console.js';
+import { loadConsoleFiles } from '../src/console.js';
 import type { EventRow } from '../src/db.js';
 import { EXAMPLE_EVENT, openApiDocument, programExplorerUrl } from '../src/openapi.js';
 import { packagePath } from '../src/paths.js';
@@ -238,7 +238,6 @@ describe('OpenAPI document', () => {
       vara_network: 'mainnet',
       program_id: PROGRAM_ID,
       program_explorer_url: `https://vara.subscan.io/account/${PROGRAM_ID}`,
-      explorer_url_template: CONFIG.explorerUrlTemplate,
     });
     assert.equal(programExplorerUrl('testnet', PROGRAM_ID), `https://vara-testnet.subscan.io/account/${PROGRAM_ID}`);
     assert.equal(programExplorerUrl('local', PROGRAM_ID), null);
@@ -260,8 +259,24 @@ describe('web console and /openapi.json over HTTP', () => {
     const res = await app.request('/');
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type') ?? '', /^text\/html/);
-    assert.equal(res.headers.get('content-security-policy'), CONSOLE_CSP);
-    assert.match(CONSOLE_CSP, /connect-src 'self'/);
+    const directives = Object.fromEntries(
+      (res.headers.get('content-security-policy') ?? '').split(';').map((d) => {
+        const [name, ...values] = d.trim().split(/\s+/);
+        return [name, values.join(' ')];
+      }),
+    );
+    assert.deepEqual(directives, {
+      'default-src': "'none'",
+      'script-src': "'self'",
+      'style-src': "'self'",
+      'img-src': "'self' data:",
+      'connect-src': "'self'",
+      'font-src': "'self'",
+      'manifest-src': "'self'",
+      'base-uri': "'none'",
+      'form-action': "'none'",
+      'frame-ancestors': "'none'",
+    });
     assert.equal(res.headers.get('x-frame-options'), 'DENY');
     const html = await res.text();
     assert.match(html, /<script type="module" src="\/assets\/js\/main.js"><\/script>/);

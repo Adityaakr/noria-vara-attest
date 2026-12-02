@@ -232,6 +232,7 @@ export function renderPunch(main, _args, ctx) {
     const exchanges = [ex];
     let row = saved;
     let lastState = saved.status;
+    let pollFailure = null;
     const started = Date.now();
 
     const draw = () => {
@@ -253,6 +254,7 @@ export function renderPunch(main, _args, ctx) {
                 ? h('span', { class: 'badge failed' }, 'failed')
                 : h('span', { class: 'badge pending' }, 'waiting for the chain'),
           ),
+          pollFailure ? notice('err', `Could not read the event: ${pollFailure}`) : null,
           timeline(row, lastState),
           resultCard(row),
           exchanges.map((x, i) => exchangeView(x, { title: i === 0 ? 'Submit' : 'Latest poll' })),
@@ -266,15 +268,19 @@ export function renderPunch(main, _args, ctx) {
       if (stale()) return;
       const poll = await call('GET', `/v1/events/${saved.event_id}`);
       if (stale()) return;
-      if (poll.ok) {
-        row = poll.body;
-        exchanges[1] = poll;
-        draw();
-      }
+      exchanges[1] = poll;
+      pollFailure = poll.ok ? null : describeFailure(poll);
+      if (poll.ok) row = poll.body;
+      draw();
     }
     if (row.status !== 'finalized' && row.status !== 'failed') {
       progress.prepend(
-        notice('warn', 'Still not final after 5 minutes. The bridge keeps retrying; check the event later in Events.'),
+        notice(
+          'warn',
+          pollFailure
+            ? 'Stopped checking after 5 minutes because the event could not be read. Check it later in Events.'
+            : 'Still not final after 5 minutes. The bridge keeps retrying; check the event later in Events.',
+        ),
       );
     }
   });

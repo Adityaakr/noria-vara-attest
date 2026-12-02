@@ -18,7 +18,7 @@ const TYPES: Record<string, string> = {
  * Only same-origin scripts, styles and API calls. The console never loads anything from another
  * origin, so a token pasted into it can only be sent to this bridge.
  */
-export const CONSOLE_CSP = [
+const CONSOLE_CSP = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
