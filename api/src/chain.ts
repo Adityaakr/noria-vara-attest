@@ -357,6 +357,11 @@ export class VaraChain {
     return this.api.consts.balances.existentialDeposit.toBigInt();
   }
 
+  /** Value the chain charges per unit of gas (gearBank.gasMultiplier; 100 on Vara). */
+  valuePerGas(): bigint {
+    return this.api.valuePerGas.toBigInt();
+  }
+
   async freeBalance(address: string): Promise<bigint> {
     return (await this.api.balance.findOut(address)).toBigInt();
   }

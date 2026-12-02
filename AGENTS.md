@@ -53,8 +53,9 @@ Use `gear` v2.1.1 or newer: it carries the runtime version mainnet runs.
 - **`employee_id_hash`** is HMAC keyed by `EMPLOYEE_ID_HASH_SECRET` per tenant (see `canonical.ts`);
   only hashes and codes go on chain; biometric-looking fields are rejected.
 - **One bridge instance per database** (Postgres advisory lock): one signer, one nonce sequence.
-- **Every successful `Funding.prepare()` is paired with exactly one `settle()`** (the dispatcher does
-  it). The chain keeps a 1 VARA existential deposit in the voucher and the issuer; funding code must
+- **Every successful `Funding.prepare(budget)` is paired with exactly one `settle(budget)` of the same
+  amount** (the dispatcher does it). The budget is `messageBudget(gasLimit)`: what the chain holds for
+  the message (fee allowance plus gas limit times value per gas, at least 0.5 VARA). The chain keeps a 1 VARA existential deposit in the voucher and the issuer; funding code must
   not count it as spendable.
 
 ## Secrets and config

@@ -22,11 +22,12 @@ export interface FundingStatus {
 }
 
 /**
- * Budget for one RecordTimeEvent while it is in flight: the transaction fee plus the gas held until
- * the unused part is refunded. A dev node measures about 0.24 VARA actually spent per event; the
- * budget is set higher so that local spend tracking errs on the safe side.
+ * Smallest budget for one RecordTimeEvent while it is in flight. A dev node measures about 0.24 VARA
+ * actually spent per event; the budget is set higher so that local spend tracking errs on the safe side.
  */
-const MESSAGE_COST = VARA / 2n;
+const MIN_MESSAGE_COST = VARA / 2n;
+/** Allowance for the transaction fee (about 0.15 VARA measured), on top of the gas the chain holds. */
+const FEE_ALLOWANCE = VARA / 5n;
 const REFRESH_INTERVAL_MS = 15_000;
 /** Shortest gap between balance checks triggered by local spend tracking. */
 const MIN_REFRESH_GAP_MS = 2_000;
@@ -51,9 +52,11 @@ export class Funding {
   private lastError: string | null = null;
   private checkedAt = 0;
   private refreshing: Promise<void> | null = null;
-  private readonly messageCost = MESSAGE_COST;
+  private readonly messageCost = MIN_MESSAGE_COST;
   /** Balance the chain keeps in every account (voucher and issuer alike); it cannot pay for gas. */
   private readonly existentialDeposit: bigint;
+  /** Value the chain holds for each unit of gas limit until the unused part is refunded. */
+  private readonly valuePerGas: bigint;
   /** Budget of messages handed out by prepare() that are not in a block yet. */
   private inflightBudget = 0n;
   /** Budget of messages that reached a block (or failed) since the last on-chain balance check. */
@@ -68,6 +71,7 @@ export class Funding {
     private readonly spender: KeyringPair,
   ) {
     this.existentialDeposit = chain.existentialDeposit();
+    this.valuePerGas = chain.valuePerGas();
   }
 
   get mode(): 'voucher' | 'direct' {
@@ -85,34 +89,43 @@ export class Funding {
   }
 
   /**
-   * Called before each submission. Returns the voucher id to use (null in direct mode).
-   * Counts each message against the last known balance, so a burst of messages triggers a check
-   * (and a voucher top-up) before the balance actually runs out, not 15 seconds later. When the
-   * rest of the balance is held by messages still in flight, it waits for them instead of sending a
-   * message that would fail in its block and still pay the transaction fee.
-   * Every successful call must be paired with one settle() call.
+   * What the chain holds for a message with this gas limit while it is in flight: the fee plus the
+   * gas limit at the chain's value per gas, and never less than the minimal message budget.
    */
-  async prepare(): Promise<string | null> {
+  messageBudget(gasLimit: bigint): bigint {
+    const budget = FEE_ALLOWANCE + gasLimit * this.valuePerGas;
+    return budget > this.messageCost ? budget : this.messageCost;
+  }
+
+  /**
+   * Called before each submission with the message's messageBudget(). Returns the voucher id to use
+   * (null in direct mode). Counts each message against the last known balance, so a burst of messages
+   * triggers a check (and a voucher top-up) before the balance actually runs out, not 15 seconds
+   * later. When the rest of the balance is held by messages still in flight, it waits for them
+   * instead of sending a message that would fail in its block and still pay the transaction fee.
+   * Every successful call must be paired with one settle() call with the same budget.
+   */
+  async prepare(budget: bigint): Promise<string | null> {
     for (;;) {
       const age = Date.now() - this.checkedAt;
       if (age > REFRESH_INTERVAL_MS || this.exhausted) {
         await this.refresh();
       } else if (this.available() < this.config.voucherMinBalance && age > MIN_REFRESH_GAP_MS) {
         const refreshing = this.refresh();
-        if (this.available() < this.messageCost * 8n) await refreshing;
+        if (this.available() < budget * 8n) await refreshing;
       }
       if (this.exhausted) throw new FundingExhaustedError(this.lastError ?? 'gas funding exhausted');
-      if (this.available() >= this.messageCost || this.inflightBudget === 0n) break;
+      if (this.available() >= budget || this.inflightBudget === 0n) break;
       await this.nextSettle();
     }
-    this.inflightBudget += this.messageCost;
+    this.inflightBudget += budget;
     return this.mode === 'voucher' ? this.voucherId : null;
   }
 
-  /** Called once per prepare() when that message is in a block, failed, or was never sent. */
-  settle(): void {
-    this.inflightBudget -= this.messageCost;
-    this.settledSinceCheck += this.messageCost;
+  /** Called once per prepare(), with its budget, when that message is in a block, failed, or was never sent. */
+  settle(budget: bigint): void {
+    this.inflightBudget -= budget;
+    this.settledSinceCheck += budget;
     const waiters = this.settleWaiters;
     this.settleWaiters = [];
     for (const wake of waiters) wake();

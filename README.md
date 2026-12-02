@@ -195,7 +195,9 @@ export its mnemonic, or create new accounts with `npm run admin -- new-account`.
 The chain keeps an **existential deposit of 1 VARA** in every account: in the issuer and in the voucher.
 That VARA cannot pay for gas, so the budget settings leave room for it. The bridge never spends the
 issuer below `ISSUER_RESERVE_VARA` (and never below 1.5 VARA), and stops sending when the voucher holds
-less than 1 VARA plus one message (0.5 VARA is budgeted per message).
+less than 1 VARA plus one message. Each message in flight is budgeted at what the chain holds for it:
+a 0.2 VARA fee allowance plus its gas limit at the chain's value per gas, and never less than 0.5 VARA.
+A first attempt on a small log comes to 0.5 VARA; a retry with an 8x gas limit to about 0.95 VARA.
 
 | | Smoke test (issuer funded with 40 VARA) | Production (about 1000 events a day) |
 |---|---|---|
@@ -427,7 +429,7 @@ All settings come from environment variables. The bridge never writes them to di
 | `VOUCHER_MIN_BALANCE_VARA` | `100` | no | Top up when the voucher drops below this. Must be lower than the target. |
 | `VOUCHER_DURATION_BLOCKS` | `403200` | no | Voucher lifetime (about 14 days at 3 s blocks). |
 | `VOUCHER_RENEW_BEFORE_BLOCKS` | `28800` | no | Prolong when fewer blocks than this are left (about 1 day). |
-| `ISSUER_RESERVE_VARA` | `10` | no | VARA the issuer always keeps. The bridge keeps at least the existential deposit plus 0.5 VARA (1.5 VARA on Vara) even if this is lower. |
+| `ISSUER_RESERVE_VARA` | `10` | no | VARA the issuer always keeps. The bridge keeps at least the existential deposit plus the 0.5 VARA minimum message budget (1.5 VARA on Vara) even if this is lower. |
 | `SAVE_WAIT_TIMEOUT_MS` | `30000` | no | How long `POST /v1/saveevent` waits before answering `202`. |
 | `MAX_INFLIGHT` | `64` | no | Messages in flight at once. |
 | `MAX_ATTEMPTS` | `30` | no | Attempts per event before it is marked failed. |
@@ -881,7 +883,9 @@ that fills the log is kept out of the normal run:
 - **Retries.** Failed attempts (node unreachable, transaction dropped, out of gas, funding) are
   retried with exponential backoff and jitter, up to `MAX_ATTEMPTS`. Because the program is
   idempotent, a retry can never record an event twice or with a different hash.
-- **Gas budget.** The funding manager counts 0.5 VARA for every message in flight. When the rest of
+- **Gas budget.** The funding manager counts every message in flight at what the chain holds for it:
+  a 0.2 VARA fee allowance plus its gas limit times the chain's value per gas (`gearBank.gasMultiplier`),
+  and at least 0.5 VARA. Retries raise the gas limit (2x, 4x, then 8x the estimate), so they count more. When the rest of
   the voucher is held by messages that have not reached a block yet, new messages wait for them
   instead of being sent into a block where they would fail and still pay the fee.
 - **Finality.** A background loop marks events `finalized` once their block is final, and requeues

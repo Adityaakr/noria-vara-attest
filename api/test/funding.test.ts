@@ -7,6 +7,9 @@ import { VARA, loadConfig, parseVara } from '../src/config.js';
 import { Funding, FundingExhaustedError } from '../src/funding.js';
 
 const VOUCHER_ID = `0x${'cd'.repeat(32)}`;
+/** Gas the node estimates for RecordTimeEvent on an empty log: 0.094 VARA at 100 value per gas (README). */
+const EMPTY_LOG_GAS = 940_000_000n;
+const MIN_BUDGET = VARA / 2n;
 
 /** A small budget (the local 40 VARA drill in the README used these values). */
 const SMALL = { VOUCHER_TARGET_BALANCE_VARA: '30', VOUCHER_MIN_BALANCE_VARA: '5', ISSUER_RESERVE_VARA: '2' };
@@ -36,6 +39,7 @@ function setup(opts: { issuer: string; voucher?: string; env?: Record<string, st
 
   const chain = {
     existentialDeposit: () => VARA,
+    valuePerGas: () => 100n, // gearBank.gasMultiplier on Vara
     bestNumber: async () => 100,
     freeBalance: async (address: string) => balances.get(address) ?? 0n,
     api: {
@@ -79,7 +83,7 @@ describe('Funding', () => {
     assert.equal(status.exhausted, true);
     assert.match(status.last_error ?? '', /existential deposit/);
     assert.equal(funding.canAccept(), false);
-    await assert.rejects(funding.prepare(), FundingExhaustedError);
+    await assert.rejects(funding.prepare(MIN_BUDGET), FundingExhaustedError);
   });
 
   it('keeps sending while the voucher holds the deposit plus one message', async () => {
@@ -87,7 +91,7 @@ describe('Funding', () => {
     await funding.refresh();
     assert.equal(funding.status().exhausted, false);
     assert.equal(funding.status().low_balance, true);
-    assert.equal(await funding.prepare(), VOUCHER_ID);
+    assert.equal(await funding.prepare(MIN_BUDGET), VOUCHER_ID);
   });
 
   it('tops the voucher up with what the issuer can spare above its reserve', async () => {
@@ -108,15 +112,40 @@ describe('Funding', () => {
   it('waits for messages in flight instead of sending one the voucher cannot pay for', async () => {
     // 3 VARA in the voucher, 1 VARA of it the existential deposit: room for four 0.5 VARA budgets.
     const { funding } = setup({ issuer: '1', voucher: '3' });
-    for (let i = 0; i < 4; i++) assert.equal(await funding.prepare(), VOUCHER_ID);
+    for (let i = 0; i < 4; i++) assert.equal(await funding.prepare(MIN_BUDGET), VOUCHER_ID);
     let fifth = false;
-    const waiting = funding.prepare().then(() => (fifth = true));
+    const waiting = funding.prepare(MIN_BUDGET).then(() => (fifth = true));
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(fifth, false, 'the fifth message must wait');
     assert.equal(funding.status().exhausted, false);
-    funding.settle(); // one message reached a block; the next balance check frees its budget
+    funding.settle(MIN_BUDGET); // one message reached a block; the next balance check frees its budget
     await waiting;
     assert.equal(fifth, true);
+  });
+
+  it('budgets a message by the gas limit the chain holds for it', () => {
+    const { funding } = setup({ issuer: '1', voucher: '3' });
+    // A first attempt at 2x the empty-log estimate holds 0.188 VARA of gas: the 0.5 VARA minimum applies.
+    assert.equal(funding.messageBudget(2n * EMPTY_LOG_GAS), MIN_BUDGET);
+    // A third attempt at 8x holds 0.752 VARA of gas, plus a 0.2 VARA fee allowance.
+    assert.equal(funding.messageBudget(8n * EMPTY_LOG_GAS), parseVara('0.952'));
+  });
+
+  it('makes a message with a large gas limit wait when the voucher cannot hold its gas', async () => {
+    // 2 VARA usable above the existential deposit. Two retries at 8x need 1.904 VARA on top of a
+    // 0.5 VARA message already in flight; a flat 0.5 VARA budget would have let both through.
+    const { funding } = setup({ issuer: '1', voucher: '3' });
+    const retry = funding.messageBudget(8n * EMPTY_LOG_GAS);
+    assert.equal(await funding.prepare(MIN_BUDGET), VOUCHER_ID);
+    assert.equal(await funding.prepare(retry), VOUCHER_ID);
+    let third = false;
+    const waiting = funding.prepare(retry).then(() => (third = true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(third, false, 'the second retry must wait for the gas held by the first');
+    assert.equal(funding.status().exhausted, false);
+    funding.settle(retry);
+    await waiting;
+    assert.equal(third, true);
   });
 
   it('in direct mode keeps at least the existential deposit plus one message in the issuer', async () => {
