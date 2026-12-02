@@ -103,9 +103,12 @@ export class Funding {
    * triggers a check (and a voucher top-up) before the balance actually runs out, not 15 seconds
    * later. When the rest of the balance is held by messages still in flight, it waits for them
    * instead of sending a message that would fail in its block and still pay the transaction fee.
+   * With nothing in flight and a balance that still cannot hold the budget after a fresh check, it
+   * throws FundingExhaustedError for this message only.
    * Every successful call must be paired with one settle() call with the same budget.
    */
   async prepare(budget: bigint): Promise<string | null> {
+    let rechecked = false;
     for (;;) {
       const age = Date.now() - this.checkedAt;
       if (age > REFRESH_INTERVAL_MS || this.exhausted) {
@@ -115,7 +118,17 @@ export class Funding {
         if (this.available() < budget * 8n) await refreshing;
       }
       if (this.exhausted) throw new FundingExhaustedError(this.lastError ?? 'gas funding exhausted');
-      if (this.available() >= budget || this.inflightBudget === 0n) break;
+      if (this.available() >= budget) break;
+      if (this.inflightBudget === 0n) {
+        if (!rechecked) {
+          rechecked = true;
+          await this.refresh();
+          continue;
+        }
+        throw new FundingExhaustedError(
+          `usable balance ${formatVara(this.available())} VARA cannot hold this message's ${formatVara(budget)} VARA gas budget`,
+        );
+      }
       await this.nextSettle();
     }
     this.inflightBudget += budget;

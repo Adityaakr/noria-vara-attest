@@ -148,6 +148,17 @@ describe('Funding', () => {
     assert.equal(third, true);
   });
 
+  it('refuses a message whose budget the voucher cannot hold when nothing else is in flight', async () => {
+    // 0.8 VARA usable above the existential deposit and an issuer that cannot top up: a retry at 8x
+    // needs 0.952 VARA and would fail in its block, while a first attempt (0.5 VARA) still fits.
+    const { funding } = setup({ issuer: '1', voucher: '1.8' });
+    await funding.refresh();
+    assert.equal(funding.status().exhausted, false);
+    await assert.rejects(funding.prepare(funding.messageBudget(8n * EMPTY_LOG_GAS)), FundingExhaustedError);
+    assert.equal(funding.status().exhausted, false);
+    assert.equal(await funding.prepare(MIN_BUDGET), VOUCHER_ID, 'the refused message must not hold budget');
+  });
+
   it('in direct mode keeps at least the existential deposit plus one message in the issuer', async () => {
     const env = { GAS_PAYMENT_MODE: 'direct', ISSUER_RESERVE_VARA: '1' };
     const low = setup({ issuer: '1.9', env });

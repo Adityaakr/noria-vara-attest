@@ -887,7 +887,9 @@ that fills the log is kept out of the normal run:
   a 0.2 VARA fee allowance plus its gas limit times the chain's value per gas (`gearBank.gasMultiplier`),
   and at least 0.5 VARA. Retries raise the gas limit (2x, 4x, then 8x the estimate), so they count more. When the rest of
   the voucher is held by messages that have not reached a block yet, new messages wait for them
-  instead of being sent into a block where they would fail and still pay the fee.
+  instead of being sent into a block where they would fail and still pay the fee. A message whose
+  budget the voucher cannot hold even with nothing else in flight is not sent; it is retried later
+  as `voucher_exhausted`.
 - **Finality.** A background loop marks events `finalized` once their block is final, and requeues
   any event whose block was replaced by a fork.
 - **Restarts.** Events in flight when the process stops are picked up again on start. Nothing is
