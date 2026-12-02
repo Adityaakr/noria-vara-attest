@@ -47,7 +47,11 @@ function setup(opts: { issuer: string; voucher?: string; env?: Record<string, st
         maxDuration: 2_419_200,
         getAllForAccount: async () =>
           balances.has(VOUCHER_ID) ? { [VOUCHER_ID]: { owner: accountHex(issuer.address), expiry: 1_000_000 } } : {},
-        update: (_spender: string, _id: string, change: { balanceTopUp?: bigint }) => ({ change }),
+        update: (_spender: string, _id: string, change: { balanceTopUp?: bigint }) => {
+          // @gear-js/api's voucher.update throws when every parameter is empty, a 0 top-up included.
+          if (!change.balanceTopUp) throw new Error('At least one of the parameters must be specified');
+          return { change };
+        },
         revoke: () => ({}),
       },
     },
@@ -107,6 +111,18 @@ describe('Funding', () => {
     await funding.refresh();
     assert.deepEqual(topUps, [26n * VARA]);
     assert.equal(funding.status().low_balance, false);
+  });
+
+  it('does not send a zero top-up while in-flight messages hold a voucher that is still at its target', async () => {
+    // The drill state: the voucher was just topped up to the 30 VARA target and in-flight messages
+    // that are not in a block yet push the counted balance below the 5 VARA minimum.
+    const { funding, topUps } = setup({ issuer: '10', voucher: '30' });
+    await funding.refresh();
+    for (let i = 0; i < 51; i++) await funding.prepare(MIN_BUDGET); // 25.5 VARA in flight
+    await funding.refresh();
+    assert.deepEqual(topUps, []);
+    assert.equal(funding.status().last_error, null);
+    assert.equal(funding.status().exhausted, false);
   });
 
   it('waits for messages in flight instead of sending one the voucher cannot pay for', async () => {

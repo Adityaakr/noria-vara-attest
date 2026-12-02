@@ -258,7 +258,9 @@ export class Funding {
     // Errs on the early side: settled and in-flight messages may not be in the balance yet.
     if (this.voucherBalance - counted - this.inflightBudget < this.config.voucherMinBalance) {
       const topUp = this.config.voucherTargetBalance - this.voucherBalance;
-      if (this.spendable() >= topUp) {
+      if (topUp <= 0n) {
+        // Already at the target on chain; in-flight messages have not reached a block yet.
+      } else if (this.spendable() >= topUp) {
         await this.topUp(topUp);
       } else if (this.spendable() > this.messageCost) {
         await this.topUp(this.spendable());
