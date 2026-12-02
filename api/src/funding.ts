@@ -254,6 +254,8 @@ export class Funding {
     this.exhausted = false;
     this.lowBalance = false;
     this.lastError = null;
+    // The issue moved funds out of the issuer wallet. Best effort: the voucher exists either way.
+    this.issuerBalance = await this.chain.freeBalance(this.issuerQueue.address).catch(() => this.issuerBalance);
     log.info('voucher issued', {
       voucher_id: this.voucherId,
       balance_vara: formatVara(this.config.voucherTargetBalance),

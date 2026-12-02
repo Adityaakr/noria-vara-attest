@@ -166,10 +166,18 @@ async function main() {
   const verify = await call('GET', `/v1/events/${eventId}/verify`);
   assert.equal(verify.status, 200);
   assert.equal(verify.body['valid'], true, JSON.stringify(verify.body));
+  // anchored_at_block is a block number (the message's block or the later one it ran in), while the
+  // program's recorded_at_block is Gear's block counter; the two are equal only on a dev node.
+  assert.equal(verify.body['anchored_at_block'], detail.body['onchain']['anchored_at_block']);
+  assert.ok(verify.body['anchored_at_block'] >= detail.body['chain']['block_number']);
+  assert.equal(verify.body['gear_block_height'], verify.body['onchain_record']['recorded_at_block']);
+  assert.equal(verify.body['gear_block_height'], detail.body['onchain']['gear_block_height']);
+  assert.equal(verify.body['checks']['anchored_block_matches_gear_height'], true);
   report['verify_response'] = verify.body;
   check('GET /v1/events/{id}/verify', {
     valid: verify.body['valid'],
     anchored_at_block: verify.body['anchored_at_block'],
+    gear_block_height: verify.body['gear_block_height'],
     program_state_root: verify.body['program_state_root'],
   });
 

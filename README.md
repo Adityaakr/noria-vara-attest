@@ -308,7 +308,10 @@ check passes.
 ```
 
 `program_state_root` is the state root of the block where the record was written
-(`record.recorded_at_block`). `payload_hash_on_chain`
+(`anchored_at_block`). The program's `record.recorded_at_block` (also `gear_block_height`) is
+Gear's own block counter, not the block number: on Vara mainnet it is 700 lower. The
+`anchored_block_matches_gear_height` check confirms that Gear's counter at `anchored_at_block`
+equals it. `payload_hash_on_chain`
 and `payload_hash_recomputed` are plain hex like `payload_hash`.
 
 ### GET /v1/status and GET /health
@@ -620,7 +623,7 @@ Estimated cost (from the measurements above; check again on testnet before mainn
   program state itself: `/verify` reads the record from the chain and compares hashes, and anyone
   can repeat that with the IDL and a public RPC node.
 - **program_state_root** is the state root of the block where the record was written
-  (`recorded_at_block`).
+  (`anchored_at_block`, a block number; the program's `recorded_at_block` is Gear's block counter).
 - **409 only for a different payload.** The same key with the same payload returns `200` and the
   same event (the spec's NorIA logic treats that case as success anyway).
 - **Responses carry extra fields** (`network`, `idempotency_key`, `attempts`, on-chain values,
