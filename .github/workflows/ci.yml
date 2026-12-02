@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  program:
+    name: Program (Rust, Sails, gtest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: program
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustup component add rustfmt clippy && rustc --version
+
+      - name: Install Binaryen (wasm-opt)
+        working-directory: ${{ runner.temp }}
+        run: |
+          wget -qc https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_VERSION/binaryen-$BINARYEN_VERSION-x86_64-linux.tar.gz -O - | tar -xz
+          sudo cp binaryen-$BINARYEN_VERSION/bin/wasm-opt /usr/bin/
+        env:
+          BINARYEN_VERSION: version_130
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: program
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --release --workspace --all-targets -- -D warnings
+
+      - name: Test (unit + gtest)
+        run: cargo test --release --workspace
+
+      - name: Generated client and IDL are committed and in sync
+        run: |
+          git diff --exit-code client/
+          diff target/wasm32-gear/release/noria_attest.idl ../api/idl/noria_attest.idl
+
+  api:
+    name: API (TypeScript)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Test
+        run: npm test
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres

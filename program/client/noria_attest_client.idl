@@ -1,0 +1,93 @@
+
+!@sails: 2.0.0
+
+service Attest@0x3e52e9a8fa28e3cc {
+    events {
+        /// A new time event was appended to the log.
+        TimeEventRecorded {
+            seq: u64,
+            idempotency_key: String,
+            payload_hash: H256,
+            occurred_at_unix: u64,
+            employee_id_hash: H256,
+            event_type_code: u16,
+        },
+        WriterAdded {
+            writer: ActorId,
+        },
+        WriterRemoved {
+            writer: ActorId,
+        },
+    }
+    functions {
+        /// Admin only: allow `writer` to record events.
+        AddWriter(writer: ActorId) throws AttestError;
+        /// The stored record for `idempotency_key`, if any.
+        @query
+        GetRecord(idempotency_key: String) -> Option<TimeEventRecord>;
+        /// Admin, writers and record count.
+        @query
+        Info() -> AttestInfo;
+        /// Append a time event. Idempotent on (`idempotency_key`, `payload_hash`).
+        RecordTimeEvent(idempotency_key: String, payload_hash: H256, occurred_at_unix: u64, employee_id_hash: H256, event_type_code: u16) -> RecordOutcome throws AttestError;
+        /// Admin only: revoke a writer.
+        RemoveWriter(writer: ActorId) throws AttestError;
+    }
+    types {
+        /// Errors returned by `RecordTimeEvent` and the admin commands.
+        enum AttestError {
+            /// The caller is neither the admin nor a registered writer.
+            Unauthorized,
+            /// The key is already recorded with a different payload hash.
+            HashMismatch {
+                existing_payload_hash: H256,
+            },
+            /// The key is empty or longer than `MAX_KEY_LEN` bytes.
+            InvalidKey,
+            /// The writer set already holds `MAX_WRITERS` accounts.
+            TooManyWriters,
+        }
+        /// Summary of the program state.
+        struct AttestInfo {
+            admin: ActorId,
+            writers: [ActorId],
+            total_records: u64,
+        }
+        /// Result of a successful `RecordTimeEvent` call.
+        struct RecordOutcome {
+            /// Position of the record in the log.
+            seq: u64,
+            /// Block height at which the record was first written.
+            recorded_at_block: u32,
+            /// `true` when the key already existed with the same hash (nothing written).
+            already_recorded: bool,
+        }
+        /// One anchored time event, as stored on chain.
+        struct TimeEventRecord {
+            /// 1-based position in the append-only log (the on-chain counter).
+            seq: u64,
+            /// SHA-256 of the canonical JSON payload kept off chain.
+            payload_hash: H256,
+            /// Event time, Unix seconds (UTC).
+            occurred_at_unix: u64,
+            /// Keyed hash of the employee id (HMAC-SHA256 computed by the bridge).
+            employee_id_hash: H256,
+            /// Compact event kind/type code (see the bridge README).
+            event_type_code: u16,
+            /// Block height at which the record was first written.
+            recorded_at_block: u32,
+            /// Block timestamp (Unix milliseconds) at which the record was first written.
+            recorded_at_ms: u64,
+        }
+    }
+}
+
+program NoriaAttestClient {
+    constructors {
+        /// Deploy the program. The deployer becomes the admin; `writers` may record events.
+        New(writers: [ActorId]);
+    }
+    services {
+        Attest@0x3e52e9a8fa28e3cc,
+    }
+}
