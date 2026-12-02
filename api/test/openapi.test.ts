@@ -105,6 +105,7 @@ describe('OpenAPI document', () => {
       return app.request(path, init);
     };
     const app = makeApp();
+    const down = () => Promise.reject(new Error('database down'));
     const pathOf = (operationId: string) =>
       operations.find((o) => o.op.operationId === operationId)!.path.replace('{event_id}', EVENT_ID);
 
@@ -133,15 +134,7 @@ describe('OpenAPI document', () => {
         ),
       ],
       ['saveEvent', 429, 'rate_limited', twice(limited('rateLimitWritesPerMinute'), '/v1/saveevent', post(spec))],
-      [
-        'saveEvent',
-        500,
-        'internal_error',
-        makeApp({ store: { getByKey: () => Promise.reject(new Error('database down')) } }).request(
-          '/v1/saveevent',
-          post(spec),
-        ),
-      ],
+      ['saveEvent', 500, 'internal_error', makeApp({ store: { getByKey: down } }).request('/v1/saveevent', post(spec))],
       [
         'saveEvent',
         502,
@@ -166,6 +159,19 @@ describe('OpenAPI document', () => {
           verifier: { readRecord: () => Promise.reject(new Error('node unreachable')), blockAt: unused },
         }).request(pathOf('verifyEvent'), { headers: auth }),
       ],
+      ...operations
+        .filter((o) => o.path.startsWith('/v1/') && o.method === 'GET')
+        .map(
+          (o) =>
+            [
+              o.op.operationId,
+              500,
+              'internal_error',
+              makeApp({ store: { list: down, getById: down, countByStatus: down } }).request(pathOf(o.op.operationId), {
+                headers: auth,
+              }),
+            ] as [string, number, string, Promise<Response>],
+        ),
       ...operations
         .filter((o) => o.path.startsWith('/v1/') && o.method === 'GET')
         .map(
