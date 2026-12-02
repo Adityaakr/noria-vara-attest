@@ -278,7 +278,8 @@ check passes.
   "payload_hash_recomputed": "355f70c06265d2e33acc413ef03c47c23a942b487ef88de5eca747553ad2180e",
   "anchored_at_block": 6,
   "program_state_root": "0xb88947968e2e37b34e17a071a5c8d818096a75d1d6baddf413863be36e4f46c9",
-  "notes": "Program 0x08d5107905fbad76706993ccdc0f80474631c075ae1eff17712f00460af2405a read with the Sails query Attest/GetRecord (Gear RPC gear_calculateReplyForHandle) at finalized block #6 (0x5fb3a10a3213c19c79d5d851aa68fa7e06c0471e4787f0fe3ee74058d6a98eba). The on-chain payload hash equals the SHA-256 recomputed from the stored payload (RFC 8785 canonical JSON). program_state_root is the state root of block #6, where the record was written.",
+  "gear_block_height": 6,
+  "notes": "Program 0x08d5107905fbad76706993ccdc0f80474631c075ae1eff17712f00460af2405a read with the Sails query Attest/GetRecord (Gear RPC gear_calculateReplyForHandle) at finalized block #6 (0x5fb3a10a3213c19c79d5d851aa68fa7e06c0471e4787f0fe3ee74058d6a98eba). The on-chain payload hash equals the SHA-256 recomputed from the stored payload (RFC 8785 canonical JSON). program_state_root is the state root of block #6, where the record was written; the record's recorded_at_block (6) is Gear's block counter, which pallet-gear holds at that block.",
   "event_id": "4f4a0764-4e59-47b6-8064-13085081af28",
   "idempotency_key": "noria:hr:time_entry:99102:v1",
   "program_id": "0x08d5107905fbad76706993ccdc0f80474631c075ae1eff17712f00460af2405a",
@@ -293,7 +294,8 @@ check passes.
     "chain_hash_matches_payload": true,
     "employee_id_hash_matches": true,
     "event_type_code_matches": true,
-    "occurred_at_matches": true
+    "occurred_at_matches": true,
+    "anchored_block_matches_gear_height": true
   },
   "onchain_record": {
     "seq": 1,
