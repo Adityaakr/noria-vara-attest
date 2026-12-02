@@ -11,10 +11,16 @@ const FILTERS = [
   ['employee_user_id', 'Employee user id', 'text'],
   ['time_entry_id', 'Time entry id', 'text', null, { inputmode: 'numeric' }],
   ['idempotency_key', 'Idempotency key', 'text'],
-  ['from', 'From', 'date'],
-  ['to', 'To (whole day)', 'date'],
+  ['from', 'From (your local day)', 'date'],
+  ['to', 'To (your local day, inclusive)', 'date'],
   ['limit', 'Per page', 'select', ['10', '25', '50', '100', '200']],
 ];
+
+/** The first (or last) instant of a `YYYY-MM-DD` day in the user's time zone, as a UTC datetime. */
+function localDayBound(day, end) {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(end ? new Date(y, m - 1, d + 1).getTime() - 1 : new Date(y, m - 1, d).getTime()).toISOString();
+}
 
 function needToken(main, ctx, what) {
   mount(
@@ -142,7 +148,13 @@ function renderList(main, ctx) {
   async function load() {
     const mine = ++run;
     mount(results, spinner('Loading events'));
-    const query = { ...state.filters, cursor: state.cursors[state.page] ?? undefined };
+    const { from, to } = state.filters;
+    const query = {
+      ...state.filters,
+      from: from && localDayBound(from, false),
+      to: to && localDayBound(to, true),
+      cursor: state.cursors[state.page] ?? undefined,
+    };
     const url = buildUrl('/v1/events', {}, query);
     const ex = await call('GET', url);
     if (!alive || mine !== run) return;
