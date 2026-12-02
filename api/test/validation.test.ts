@@ -39,6 +39,15 @@ describe('parseSaveEvent', () => {
     assert.ok(details(punch(1, { recorded_at: '2026-13-45T15:04:12Z' })).some((p) => p.startsWith('recorded_at')));
   });
 
+  it('rejects datetimes that do not exist on the Gregorian calendar', () => {
+    assert.ok(details(punch(1, { occurred_at: '2026-02-30T00:00:00Z' })).some((p) => p.startsWith('occurred_at')));
+    assert.ok(details(punch(1, { occurred_at: '2026-04-31T08:00:00.000Z' })).some((p) => p.startsWith('occurred_at')));
+    assert.ok(details(punch(1, { recorded_at: '2026-12-02T24:00:00Z' })).some((p) => p.startsWith('recorded_at')));
+    assert.ok(details(punch(1, { recorded_at: '2027-02-29T00:00:00Z' })).some((p) => p.startsWith('recorded_at')));
+    const leap = parseSaveEvent(punch(1, { occurred_at: '2028-02-29T00:00:00Z', recorded_at: '2028-02-29T00:00:01Z' }));
+    assert.equal(leap.occurred_at, '2028-02-29T00:00:00Z');
+  });
+
   it('only accepts network "vara" and known event kinds', () => {
     assert.ok(details(punch(1, { network: 'ethereum' })).some((p) => p.startsWith('network')));
     assert.ok(details(punch(1, { event_kind: 'coffee_break' })).some((p) => p.startsWith('event_kind')));

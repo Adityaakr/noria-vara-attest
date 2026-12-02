@@ -3,10 +3,33 @@ import { z } from 'zod';
 /** ISO-8601 UTC timestamp that ends in `Z`, e.g. 2026-12-02T15:04:12.000Z. */
 const UTC_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 
+/** True when the leading `YYYY-MM-DD[THH:MM[:SS]]` of `s` names a real calendar date and time (no 2026-02-30, no T24:00). */
+export function isCalendarDatetime(s: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(s);
+  if (!m) return false;
+  const [y, mo, d, h, mi, se] = m.slice(1).map((v) => Number(v ?? 0)) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const t = new Date(Date.UTC(y, mo - 1, d, h, mi, se));
+  return (
+    t.getUTCFullYear() === y &&
+    t.getUTCMonth() === mo - 1 &&
+    t.getUTCDate() === d &&
+    t.getUTCHours() === h &&
+    t.getUTCMinutes() === mi &&
+    t.getUTCSeconds() === se
+  );
+}
+
 const utcDatetime = z
   .string()
   .regex(UTC_DATETIME, 'must be an ISO-8601 UTC datetime ending in Z (e.g. 2026-12-02T15:04:12.000Z)')
-  .refine((s) => !Number.isNaN(Date.parse(s)), 'is not a valid date');
+  .refine(isCalendarDatetime, 'is not a valid date');
 
 const id = z.int().nonnegative();
 const shortText = z.string().min(1).max(256);

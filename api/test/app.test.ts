@@ -297,6 +297,9 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
 
     const invalid = await get('/v1/events?limit=0&from=nope');
     assert.equal(invalid.status, 400);
+    assert.equal((await get('/v1/events?from=2026-02-30')).status, 400);
+    assert.equal((await get('/v1/events?to=2026-04-31T08:00:00Z')).status, 400);
+    assert.equal((await get('/v1/events?from=2028-02-29')).status, 200);
   });
 
   it('returns one event and 404 for unknown ids', async () => {

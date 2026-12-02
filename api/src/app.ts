@@ -9,7 +9,7 @@ import type { DbStatus, EventRow, EventStore, ListFilters } from './db.js';
 import { ErrorCodes, type DispatcherLike } from './dispatcher.js';
 import { RateLimiter, decodeCursor, encodeCursor, matchToken } from './http-util.js';
 import { errorMessage, log } from './log.js';
-import { ValidationError, parseSaveEvent } from './validation.js';
+import { ValidationError, isCalendarDatetime, parseSaveEvent } from './validation.js';
 
 /** Reads program state for /verify. */
 export interface Verifier {
@@ -405,7 +405,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         continue;
       }
       const date = new Date(DATE_ONLY.test(raw) ? `${raw}T00:00:00Z` : raw);
-      if (Number.isNaN(date.getTime())) {
+      if (!isCalendarDatetime(raw) || Number.isNaN(date.getTime())) {
         problems.push(`${bound} is not a valid date`);
         continue;
       }
