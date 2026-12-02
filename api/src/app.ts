@@ -47,6 +47,11 @@ export interface AppDeps {
   statusInfo?: () => Promise<Record<string, unknown>>;
   /** Web console files (see console.ts), served at `/`. Omitted: no console. */
   consoleFiles?: Map<string, ConsoleFile>;
+  /**
+   * False until the bridge has its first Vara connection. Until then every /v1 route except
+   * /v1/status answers 503 `bridge_starting`.
+   */
+  ready?: () => boolean;
 }
 
 type Env = { Variables: { client: string } };
@@ -207,6 +212,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const client = matchToken(c.req.header('authorization'), config.apiTokens);
     if (!client) return fail(c, 401, 'unauthorized', 'missing or invalid bearer token', false);
     c.set('client', client);
+    if (deps.ready && !deps.ready() && c.req.path !== '/v1/status') {
+      return fail(c, 503, 'bridge_starting', 'the bridge is still connecting to the Vara node', true);
+    }
     if (c.req.method === 'GET') {
       const wait = readLimiter.take(client);
       if (wait > 0) {
@@ -529,7 +537,12 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   app.get('/v1/status', async (c) => {
     const queue = await store.countByStatus();
-    const extra = deps.statusInfo ? await deps.statusInfo().catch((err) => ({ status_error: errorMessage(err) })) : {};
+    const extra = deps.statusInfo
+      ? await deps.statusInfo().catch((err) => {
+          log.warn('status details failed', { error: errorMessage(err) });
+          return { status_error: 'chain data unavailable (the cause is in the bridge log)' };
+        })
+      : {};
     return c.json({
       service: 'noria-vara-attest',
       vara_network: config.varaNetwork,

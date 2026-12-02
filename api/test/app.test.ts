@@ -103,7 +103,7 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     },
   };
 
-  function makeApp(overrides: { writes?: number } = {}) {
+  function makeApp(overrides: { writes?: number; ready?: boolean } = {}) {
     return createApp({
       config: {
         apiTokens: [TOKEN],
@@ -119,6 +119,7 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
       dispatcher,
       funding: { canAccept: () => accepting },
       verifier,
+      ...(overrides.ready === undefined ? {} : { ready: () => overrides.ready! }),
     });
   }
 
@@ -262,6 +263,20 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     assert.equal(res.status, 401);
     const health = await app.request('/health');
     assert.equal(health.status, 200);
+  });
+
+  it('answers 503 bridge_starting on chain routes until the first Vara connection', async () => {
+    const starting = makeApp({ ready: false });
+    const saved = await post(punch(2901), starting);
+    assert.equal(saved.status, 503);
+    const body = (await saved.json()) as Record<string, any>;
+    assert.equal(body['code'], 'bridge_starting');
+    assert.equal(body['retryable'], true);
+    assert.equal((await starting.request('/v1/events', { headers: auth })).status, 503);
+    assert.equal((await starting.request('/v1/events')).status, 401);
+    assert.equal((await starting.request('/health')).status, 200);
+    assert.equal((await starting.request('/v1/status', { headers: auth })).status, 200);
+    assert.notEqual((await post(punch(2901), makeApp({ ready: true }))).status, 503);
   });
 
   it('rate limits writes per tenant', async () => {

@@ -580,6 +580,7 @@ Every `/v1` route needs `Authorization: Bearer <token>`. Errors share one shape:
 | 409 | `idempotency_conflict` | The key was already used with a different payload (`payload_hash` is the stored one, `submitted_payload_hash` yours). |
 | 429 | `rate_limited` | Too many requests; see `Retry-After`. |
 | 502 | `chain_submission_failed` | The chain write has not worked yet. The bridge keeps retrying; posting again is safe. `retryable: false` only if the program refused the event. |
+| 503 | `bridge_starting` | The bridge has just started and has no connection to the Vara node yet. Nothing was stored. Retry. |
 | 503 | `voucher_exhausted` | No VARA left to pay gas. Alert operations (see the runbook). Without an `event_id` nothing was stored. With one, the event is stored: it is queued and retried, or, if it already ran out of retries, it is revived on the next post once funding is back. Posting again is safe. |
 
 ### POST /v1/saveevent
@@ -760,7 +761,7 @@ See [Monitoring](#monitoring).
 `/health` (no token) is a liveness check: it answers `200` when the database is reachable and `503`
 otherwise, whatever the state of the Vara node. `/v1/status` shows the gas mode, the Vara connection
 (`chain`: `connected`, `unhealthy_since`, `reconnects`, and a fixed `last_error` text while the node
-does not answer; the cause is in the process log), the issuer and voucher balances, whether funding
+does not answer; the cause of a chain error is only in the process log), the issuer and voucher balances, whether funding
 is low or exhausted, the queue by status, the latest and finalized block, and the number of records
 in the program. Point monitoring at it. While the node is unreachable, `funding` is the last value read (see `funding.checked_at`).
 
@@ -930,11 +931,15 @@ that fills the log is kept out of the normal run:
   for 30 s (a network or DNS outage, a node restart), the bridge opens a new connection, retrying
   with backoff up to once a minute, for as long as the outage lasts. No process restart or supervisor
   is needed for this. (The polkadot provider's own reconnect can stall for good after failed
-  attempts on Node's WebSocket.) While the node is down, `/v1/status` shows `chain.connected: false`, queued events wait
-  without using up attempts, and new events are accepted and queued. Once the node answers again,
+  attempts on Node's WebSocket.) While the node is down, `/v1/status` shows `chain.connected: false`,
+  queued events wait without using up attempts, and new events are accepted and queued. Once the node answers again,
   funding is re-read and the queue resumes. Transactions that were waiting on the old connection are
   retried, and the program's idempotency keeps them from being recorded twice.
   `scripts/e2e-local.sh` checks this by cutting the API's connection through a proxy for 45 s.
+- **Node unreachable at start.** The bridge listens at once and keeps trying to connect, with the
+  same backoff. Until the first connection, `/health` answers as usual, `/v1/status` shows
+  `chain.connected: false`, and every other `/v1` route answers `503 bridge_starting`. The admin
+  commands (`npm run admin`) make one attempt and exit with the connection error.
 - **Restarts.** Events in flight when the process stops are picked up again on start. Nothing is
   lost: an event is stored in Postgres before anything is sent.
 - **One instance.** Only one bridge process may send for a database (a Postgres advisory lock enforces

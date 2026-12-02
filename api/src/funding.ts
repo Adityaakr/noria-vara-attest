@@ -215,7 +215,7 @@ export class Funding {
       this.checkedAt = Date.now();
       if (this.exhausted || this.lowBalance) log.warn('gas funding low', { ...this.status() });
     } catch (err) {
-      this.lastError = `funding check failed: ${errorMessage(err)}`;
+      this.lastError = 'funding check failed (the cause is in the bridge log)';
       log.error('funding check failed', { error: errorMessage(err) });
       this.checkedAt = Date.now() - REFRESH_INTERVAL_MS + 3_000; // retry soon
     }

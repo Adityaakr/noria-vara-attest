@@ -310,7 +310,7 @@ export class VaraChain {
     });
   }
 
-  /** Connects to `rpcUrl`, retrying with capped backoff until the node answers. */
+  /** Connects to `rpcUrl`: one attempt, which fails when the node does not answer within the open timeout. */
   static async connect(rpcUrl: string, idl = loadIdl(), opts: Partial<ConnectionOptions> = {}): Promise<VaraChain> {
     await cryptoWaitReady();
     const parser = new SailsIdlParser();
@@ -320,7 +320,6 @@ export class VaraChain {
       () => openGearApi(rpcUrl, opts.openTimeoutMs ?? 20_000),
       (api) => api.rpc.chain.getFinalizedHead(),
       opts,
-      'Vara',
     );
     return new VaraChain(connection, doc);
   }

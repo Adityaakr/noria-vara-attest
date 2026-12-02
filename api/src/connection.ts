@@ -14,9 +14,12 @@ export interface ChainHealth {
   unhealthy_since: string | null;
   /** How many times the connection was rebuilt since the process started. */
   reconnects: number;
-  /** A fixed message while the chain does not answer; the cause is in the process log only. */
+  /** `CHAIN_UNREACHABLE` while the chain does not answer; the cause is in the process log only. */
   last_error: string | null;
 }
+
+/** The only chain error text shown to API clients: causes can name the RPC endpoint. */
+export const CHAIN_UNREACHABLE = 'chain node unreachable';
 
 export interface ConnectionOptions {
   /** Time between health probes. */
@@ -55,6 +58,23 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, message: string)
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/** Calls `open` until it succeeds, waiting between attempts with capped backoff. */
+export async function openWithRetry<T>(
+  open: () => Promise<T>,
+  backoff: Pick<ConnectionOptions, 'backoffMinMs' | 'backoffMaxMs'> = DEFAULT_CONNECTION_OPTIONS,
+): Promise<T> {
+  let delay = backoff.backoffMinMs;
+  for (;;) {
+    try {
+      return await open();
+    } catch (err) {
+      log.warn('chain connection failed; retrying', { error: describeError(err), retry_in_ms: delay });
+      await sleep(delay);
+      delay = Math.min(backoff.backoffMaxMs, delay * 2);
+    }
+  }
+}
+
 /**
  * Keeps one RPC client alive: probes it, and replaces it when the chain has not answered for
  * `reconnectAfterMs`.
@@ -88,24 +108,13 @@ export class ChainConnection<A extends Closeable> {
     this.lastOkAt = Date.now();
   }
 
-  /** Opens the first client, retrying with capped backoff until it is ready. */
+  /** Opens the first client: one attempt, whose failure goes to the caller. */
   static async create<A extends Closeable>(
     open: () => Promise<A>,
     probe: (api: A) => Promise<unknown>,
     opts: Partial<ConnectionOptions> = {},
-    label = 'chain',
   ): Promise<ChainConnection<A>> {
-    const o = { ...DEFAULT_CONNECTION_OPTIONS, ...opts };
-    let delay = o.backoffMinMs;
-    for (;;) {
-      try {
-        return new ChainConnection(await open(), open, probe, o);
-      } catch (err) {
-        log.warn(`${label} connection failed; retrying`, { error: describeError(err), retry_in_ms: delay });
-        await sleep(delay);
-        delay = Math.min(o.backoffMaxMs, delay * 2);
-      }
-    }
+    return new ChainConnection(await open(), open, probe, opts);
   }
 
   get api(): A {
@@ -128,7 +137,7 @@ export class ChainConnection<A extends Closeable> {
       last_ok_at: this.lastOkAt === null ? null : new Date(this.lastOkAt).toISOString(),
       unhealthy_since: this.unhealthySince === null ? null : new Date(this.unhealthySince).toISOString(),
       reconnects: this.reconnects,
-      last_error: this.unhealthySince === null ? null : 'chain node unreachable',
+      last_error: this.unhealthySince === null ? null : CHAIN_UNREACHABLE,
     };
   }
 

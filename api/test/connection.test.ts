@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ChainConnection, type ConnectionOptions } from '../src/connection.js';
+import { ChainConnection, openWithRetry, type ConnectionOptions } from '../src/connection.js';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -158,11 +158,18 @@ describe('ChainConnection', () => {
     }
   });
 
-  it('retries the first connection until the node answers', async () => {
+  it('makes one attempt for the first connection and reports its failure', async () => {
+    const net = network();
+    net.up = false;
+    await assert.rejects(ChainConnection.create(net.open, net.probe, fast), /ENOTFOUND/);
+    assert.equal(net.openAttemptsAt.length, 1);
+  });
+
+  it('openWithRetry repeats a failing first connection until the node answers', async () => {
     const net = network();
     net.up = false;
     setTimeout(() => (net.up = true), 100);
-    const conn = await ChainConnection.create(net.open, net.probe, fast);
+    const conn = await openWithRetry(() => ChainConnection.create(net.open, net.probe, fast), fast);
     assert.ok(net.openAttemptsAt.length >= 2);
     assert.equal(conn.api.id, 1);
     await conn.stop();

@@ -108,7 +108,8 @@ export DATABASE_URL API_TOKENS="$API_TOKEN" VARA_PROGRAM_ID="$PROGRAM_ID" \
   RATE_LIMIT_WRITES_PER_MINUTE=100000 RATE_LIMIT_READS_PER_MINUTE=100000
 (cd "$ROOT/api" && VARA_RPC_URL="ws://127.0.0.1:$PROXY_PORT" exec node --import tsx src/index.ts) >"$WORK/api.log" 2>&1 &
 PIDS+=("$!")
-wait_for "the API" 90 curl -sf "http://127.0.0.1:$API_PORT/health"
+# /health answers before the bridge has its Vara connection; the checks need the chain.
+wait_for "the API" 90 sh -c "curl -sf -H 'Authorization: Bearer $API_TOKEN' 'http://127.0.0.1:$API_PORT/v1/status' | grep -q '\"connected\":true'"
 
 echo "== running end-to-end checks"
 (cd "$ROOT/api" && API_URL="http://127.0.0.1:$API_PORT" API_TOKEN="$API_TOKEN" \
