@@ -3,10 +3,12 @@ import pg from 'pg';
 import { createApp, type Verifier } from './app.js';
 import { SignerQueue, VaraChain, accountHex, keyringPair } from './chain.js';
 import { ConfigError, loadConfig } from './config.js';
+import { loadConsoleFiles } from './console.js';
 import { EventStore, migrate } from './db.js';
 import { Dispatcher } from './dispatcher.js';
 import { Funding } from './funding.js';
 import { errorMessage, log } from './log.js';
+import { packagePath } from './paths.js';
 
 /** Only one bridge process may sign for a wallet: two would reuse nonces. */
 const SINGLETON_LOCK = 7342002;
@@ -82,6 +84,7 @@ async function main(): Promise<void> {
     dispatcher,
     funding,
     verifier,
+    consoleFiles: loadConsoleFiles(packagePath('web')),
     statusInfo: async () => {
       await funding.refreshIfStale(5_000);
       return {

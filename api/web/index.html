@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      name="description"
+      content="Console for the NorIA HR time event bridge on Vara: API reference, live calls, punch recording and on-chain verification."
+    />
+    <title>NorIA × Vara attestation console</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <script type="module" src="/assets/js/main.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="shell">
+      <aside class="sidebar" id="sidebar" aria-label="Sections">
+        <a class="brand" href="#/">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="28" height="28">
+              <rect x="1" y="1" width="30" height="30" rx="8" class="brand-mark-bg" />
+              <path d="M9 10.5 16 22l7-11.5" class="brand-mark-v" />
+              <circle cx="16" cy="9" r="2.2" class="brand-mark-dot" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong>NorIA × Vara</strong>
+            <span>Attestation console</span>
+          </span>
+        </a>
+        <nav class="nav" aria-label="Main">
+          <p class="nav-heading">Explore</p>
+          <a href="#/" data-route="overview"> <span class="nav-icon" aria-hidden="true">◎</span>Overview </a>
+          <a href="#/reference" data-route="reference">
+            <span class="nav-icon" aria-hidden="true">{ }</span>API reference
+          </a>
+          <p class="nav-heading">Try it live</p>
+          <a href="#/punch" data-route="punch"><span class="nav-icon" aria-hidden="true">＋</span>Record a punch</a>
+          <a href="#/events" data-route="events"><span class="nav-icon" aria-hidden="true">≡</span>Events</a>
+          <a href="#/verify" data-route="verify"><span class="nav-icon" aria-hidden="true">✓</span>Verify</a>
+        </nav>
+        <div class="sidebar-foot" id="sidebar-foot"></div>
+      </aside>
+      <div class="main-col">
+        <header class="topbar">
+          <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-controls="sidebar" aria-expanded="false">
+            <span aria-hidden="true">☰</span><span class="sr-only">Menu</span>
+          </button>
+          <div class="topbar-title" id="page-title">Overview</div>
+          <div class="topbar-actions">
+            <div id="token-control"></div>
+            <button class="icon-btn" id="theme-btn" type="button" title="Switch light or dark theme">
+              <span aria-hidden="true" id="theme-icon">◐</span><span class="sr-only">Switch theme</span>
+            </button>
+          </div>
+        </header>
+        <main id="main" class="main" tabindex="-1"></main>
+      </div>
+    </div>
+
+    <dialog id="token-dialog" class="dialog" aria-labelledby="token-dialog-title">
+      <form method="dialog" id="token-form">
+        <h2 id="token-dialog-title">API token</h2>
+        <p class="muted">
+          Calls to <code>/v1</code> need a bearer token from the bridge operator. It is kept only in this browser (local
+          storage) and sent only to this bridge. Overview and API reference work without it.
+        </p>
+        <label class="field">
+          <span>Bearer token</span>
+          <input
+            id="token-input"
+            name="token"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            minlength="16"
+            required
+            placeholder="Paste the token"
+          />
+        </label>
+        <div class="dialog-actions">
+          <button type="button" class="btn" id="token-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" value="save">Save token</button>
+        </div>
+      </form>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

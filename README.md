@@ -756,6 +756,32 @@ Candidates: `SELECT event_id FROM events WHERE attempts > 1 AND gear_block_heigh
 
 See [Monitoring](#monitoring).
 
+### Web console and OpenAPI
+
+The bridge serves a web console at `/` on the same origin as the API, so its URL is all a reader needs.
+It has:
+
+- **Overview**: what the system does, the network, the program id (with its Subscan page on testnet and
+  mainnet), and live status: chain head, records in the program, voucher and issuer balances, and an
+  estimate of the events left at the measured cost per event.
+- **API reference**: every endpoint with its parameters, examples and error codes, rendered from
+  `GET /openapi.json` (OpenAPI 3.1, no token needed). Each endpoint has a "Send request" panel that calls
+  the live API and shows the raw request, the status and the JSON answer, plus a curl command.
+- **Record a punch**: builds a valid saveevent body with a fresh idempotency key
+  (`console:hr:time_entry:{id}:v1`, so it never collides with NorIA's keys) and follows it from pending to
+  finalized, with the block, extrinsic and explorer link. On mainnet it asks for a confirmation first.
+- **Events** (the list filters and paging) and **Verify** (the `valid` verdict, the on-chain and
+  recomputed payload hashes, the anchoring block, Gear block height and state root).
+
+The overview and the reference work without a token. For the rest, paste a bearer token from
+`API_TOKENS` once; it is kept in the browser's local storage (with a Clear button) and sent only to this
+bridge. Nothing secret is built into the page, and a Content-Security-Policy lets it load and call only
+its own origin. The console is plain HTML, CSS and JavaScript in `api/web/` with no build step; the
+bridge reads it at start, so restart the bridge after editing it. `scripts/e2e-local.sh` with
+`CONSOLE_SMOKE=1` runs a browser smoke test of every screen (`api/scripts/console-smoke.ts`, Playwright
+with a local Chromium: `npx playwright-core install chromium` in `api/`, or set `CHROME_PATH`).
+Screenshots of each screen, from that test on a local node, are in [`docs/console/`](docs/console/).
+
 ## Hashing
 
 ### payload_hash
@@ -953,7 +979,9 @@ a fake chain (existential deposit, top-ups, messages in flight, direct mode), pl
 real Postgres with a fake chain: the 200 response shape, an idempotent resend, 409, 202 with
 `poll_url`, 502 then recovery, 503 (before storing and after), an on-chain conflict, 400, 401, 429
 per tenant, list filters and paging, get and 404, and `/verify` (valid, tampered chain record, edited
-payload). Set `TEST_DATABASE_URL` to run the HTTP tests; without it they are skipped.
+payload), and that `/openapi.json` lists exactly the routes and error codes the API serves and the
+console is served with its security headers. Set `TEST_DATABASE_URL` to run the HTTP tests against
+Postgres; without it they are skipped.
 
 ### End to end on a local Vara node
 

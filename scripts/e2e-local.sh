@@ -8,7 +8,9 @@
 # same runtime as Vara mainnet), and Postgres client/server tools (initdb, pg_ctl) when DATABASE_URL is unset.
 #
 # Options (environment): GEAR_BIN, RPC_PORT (9944), API_PORT (8080), PG_PORT (55432), DATABASE_URL,
-#   STEADY_EVENTS (10), LOAD_EVENTS (1000), LOAD_CONCURRENCY (50), MAX_INFLIGHT (128), E2E_WORK_DIR (temp dir).
+#   STEADY_EVENTS (10), LOAD_EVENTS (1000), LOAD_CONCURRENCY (50), MAX_INFLIGHT (128), E2E_WORK_DIR (temp dir),
+#   CONSOLE_SMOKE=1 to also run the web console browser smoke test (api/scripts/console-smoke.ts; needs Chromium:
+#   `npx playwright-core install chromium` in api/, or CHROME_PATH), SMOKE_SCREENSHOTS (default $E2E_WORK_DIR/console).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -101,5 +103,12 @@ echo "== running end-to-end checks"
 (cd "$ROOT/api" && API_URL="http://127.0.0.1:$API_PORT" API_TOKEN="$API_TOKEN" \
   STEADY_EVENTS="${STEADY_EVENTS:-10}" LOAD_EVENTS="${LOAD_EVENTS:-1000}" LOAD_CONCURRENCY="${LOAD_CONCURRENCY:-50}" \
   E2E_REPORT="$WORK/e2e-report.json" node --import tsx scripts/e2e.ts) | tee "$WORK/e2e.log"
+
+if [ "${CONSOLE_SMOKE:-0}" = "1" ]; then
+  echo "== browser smoke test of the web console"
+  (cd "$ROOT/api" && API_URL="http://127.0.0.1:$API_PORT" API_TOKEN="$API_TOKEN" \
+    SMOKE_SCREENSHOTS="${SMOKE_SCREENSHOTS:-$WORK/console}" node --import tsx scripts/console-smoke.ts) |
+    tee "$WORK/console-smoke.log"
+fi
 
 echo "== report: $WORK/e2e-report.json (logs: $WORK/api.log, $WORK/gear.log)"
