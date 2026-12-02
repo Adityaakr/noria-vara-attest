@@ -5,7 +5,7 @@ export interface Closeable {
   disconnect(): Promise<void>;
 }
 
-/** Chain connection health, as shown by GET /health and GET /v1/status. */
+/** Chain connection health, as shown by GET /v1/status. */
 export interface ChainHealth {
   connected: boolean;
   /** Last time the chain answered a probe. */
@@ -14,6 +14,7 @@ export interface ChainHealth {
   unhealthy_since: string | null;
   /** How many times the connection was rebuilt since the process started. */
   reconnects: number;
+  /** A fixed message while the chain does not answer; the cause is in the process log only. */
   last_error: string | null;
 }
 
@@ -127,7 +128,7 @@ export class ChainConnection<A extends Closeable> {
       last_ok_at: this.lastOkAt === null ? null : new Date(this.lastOkAt).toISOString(),
       unhealthy_since: this.unhealthySince === null ? null : new Date(this.unhealthySince).toISOString(),
       reconnects: this.reconnects,
-      last_error: this.lastError,
+      last_error: this.unhealthySince === null ? null : 'chain node unreachable',
     };
   }
 
@@ -159,13 +160,10 @@ export class ChainConnection<A extends Closeable> {
         const now = Date.now();
         const down = now - (this.unhealthySince ?? now);
         if (down >= this.opts.reconnectAfterMs && now >= nextAttemptAt && !this.stopped) {
-          if (await this.rebuild()) {
-            delay = this.opts.backoffMinMs;
-            nextAttemptAt = 0;
-            continue; // probe the new client right away
-          }
+          const rebuilt = await this.rebuild();
           nextAttemptAt = Date.now() + delay;
           delay = Math.min(this.opts.backoffMaxMs, delay * 2);
+          if (rebuilt) continue; // probe the new client right away
         }
       }
       await new Promise<void>((resolve) => {

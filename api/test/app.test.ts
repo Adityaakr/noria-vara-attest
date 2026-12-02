@@ -103,7 +103,7 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     },
   };
 
-  function makeApp(overrides: { writes?: number; chainConnected?: boolean } = {}) {
+  function makeApp(overrides: { writes?: number } = {}) {
     return createApp({
       config: {
         apiTokens: [TOKEN],
@@ -119,13 +119,6 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
       dispatcher,
       funding: { canAccept: () => accepting },
       verifier,
-      chainHealth: () => ({
-        connected: overrides.chainConnected ?? true,
-        last_ok_at: '2026-12-02T10:48:00.000Z',
-        unhealthy_since: overrides.chainConnected === false ? '2026-12-02T10:48:05.000Z' : null,
-        reconnects: 0,
-        last_error: overrides.chainConnected === false ? 'WebSocket is not connected' : null,
-      }),
     });
   }
 
@@ -269,17 +262,6 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     assert.equal(res.status, 401);
     const health = await app.request('/health');
     assert.equal(health.status, 200);
-  });
-
-  it('reports an unreachable Vara node on /health', async () => {
-    const res = await makeApp({ chainConnected: false }).request('/health');
-    assert.equal(res.status, 503);
-    assert.deepEqual(await res.json(), {
-      status: 'degraded',
-      database: 'ok',
-      chain: 'unreachable',
-      chain_unreachable_since: '2026-12-02T10:48:05.000Z',
-    });
   });
 
   it('rate limits writes per tenant', async () => {

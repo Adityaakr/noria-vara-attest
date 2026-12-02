@@ -146,6 +146,7 @@ export class SignerQueue {
     const inBlock = new Promise<Omit<Inclusion, 'blockNumber'>>((resolve, reject) => {
       settle = { resolve, reject };
     });
+    inBlock.catch(() => undefined);
     let unsubscribe: (() => void) | null = null;
     let done = false;
     const waiter = {

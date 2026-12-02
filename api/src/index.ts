@@ -99,7 +99,6 @@ async function main(): Promise<void> {
     funding,
     verifier,
     consoleFiles: loadConsoleFiles(packagePath('web')),
-    chainHealth: () => chain.health(),
     statusInfo: async () => {
       const health = chain.health();
       if (!health.connected) {

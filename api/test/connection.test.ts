@@ -13,6 +13,8 @@ function network() {
     up: true,
     opens: 0,
     openAttemptsAt: [] as number[],
+    /** New clients open but never answer a probe (the node drops them right after the handshake). */
+    stillborn: false,
     clients: [] as { id: number; broken: boolean; closed: boolean; disconnect(): Promise<void> }[],
     async open() {
       net.openAttemptsAt.push(Date.now());
@@ -20,7 +22,7 @@ function network() {
       net.opens += 1;
       const client = {
         id: net.opens,
-        broken: false,
+        broken: net.stillborn,
         closed: false,
         async disconnect() {
           client.closed = true;
@@ -73,7 +75,9 @@ describe('ChainConnection', () => {
       assert.ok(conn.health().unhealthy_since);
       await sleep(200);
       assert.equal(conn.api, first, 'no new client while the node is unreachable');
-      assert.match(conn.health().last_error ?? '', /ENOTFOUND|not connected/);
+      const lastError = conn.health().last_error;
+      assert.ok(lastError, 'an outage is reported');
+      assert.doesNotMatch(lastError, /rpc\.example|ENOTFOUND/, 'the RPC host stays out of the health report');
 
       net.up = true; // the first client is still broken; only a rebuild helps
       await until(() => conn.health().connected);
@@ -125,6 +129,30 @@ describe('ChainConnection', () => {
       const gaps = at.slice(1).map((t, i) => t - at[i]!);
       assert.ok(Math.max(...gaps) >= 35, `gaps ${gaps.join(',')}`);
       assert.ok(Math.max(...gaps) < 200, `gaps ${gaps.join(',')}`);
+    } finally {
+      await conn.stop();
+    }
+  });
+
+  it('backs off between rebuilds when new clients open but fail their probe', async () => {
+    const net = network();
+    const conn = await ChainConnection.create(net.open, net.probe, fast);
+    conn.start();
+    try {
+      net.up = false;
+      await until(() => !conn.health().connected);
+      net.stillborn = true;
+      net.up = true;
+      net.openAttemptsAt.length = 0;
+      await sleep(400);
+      const at = net.openAttemptsAt;
+      assert.ok(at.length >= 2, `expected several rebuilds, got ${at.length}`);
+      // Without backoff every failed probe of a new client starts the next rebuild at once.
+      assert.ok(at.length <= 20, `expected backoff, got ${at.length} rebuilds in 400 ms`);
+      assert.equal(conn.health().connected, false);
+
+      net.stillborn = false;
+      await until(() => conn.health().connected);
     } finally {
       await conn.stop();
     }

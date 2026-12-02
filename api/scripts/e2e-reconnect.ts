@@ -5,10 +5,10 @@
  *
  * For each outage mode (refuse, then blackhole) it:
  *   1. sends event A and cuts the connection while A is being submitted;
- *   2. checks that /health answers 503 (chain unreachable) and /v1/status reports the outage;
+ *   2. checks that /v1/status reports the outage while /health (liveness) still answers 200;
  *   3. sends event B during the outage: it must wait in the queue, not use up its attempts;
- *   4. restores the connection and checks that /health is 200 again without a restart, and that
- *      funding was re-read after the outage. After `refuse` the connection must have been rebuilt:
+ *   4. restores the connection and checks that /v1/status reports the chain connected again
+ *      without a restart, and that funding was re-read after the outage. After `refuse` the connection must have been rebuilt:
  *      the provider cannot recover by itself. After `blackhole` the old sockets are reset when the
  *      link returns, so the provider may recover on its own before a rebuild;
  *   5. checks that A and B finalize, verify on chain, and add exactly two program records.
@@ -47,9 +47,8 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   return { status: res.status, body: text ? (JSON.parse(text) as Json) : {} };
 }
 
-async function health() {
-  const res = await fetch(`${API_URL}/health`, { signal: AbortSignal.timeout(10_000) });
-  return { status: res.status, body: (await res.json()) as Json };
+async function healthStatus(): Promise<number> {
+  return (await fetch(`${API_URL}/health`, { signal: AbortSignal.timeout(10_000) })).status;
 }
 
 async function setProxy(mode: string) {
@@ -115,17 +114,15 @@ async function outage(mode: string) {
   const cutAt = Date.now();
   log(`outage started (${mode})`, { event_a: a });
 
-  // 2. The outage shows on /health and /v1/status.
-  const degraded = await waitFor('/health to report the chain unreachable', 60_000, async () => {
-    const h = await health();
-    return h.status === 503 && h.body['chain'] === 'unreachable' ? h : null;
+  // 2. The outage shows on /v1/status; /health is liveness only and stays 200.
+  const during = await waitFor('/v1/status to report the chain unreachable', 60_000, async () => {
+    const s = await call('GET', '/v1/status');
+    return s.status === 200 && s.body['chain']?.['connected'] === false ? s : null;
   });
   entry['detected_after_s'] = Math.round((Date.now() - cutAt) / 1000);
-  log('health degraded', { after_s: entry['detected_after_s'], body: degraded.body });
-  const during = await call('GET', '/v1/status');
-  assert.equal(during.status, 200, 'GET /v1/status must still answer during an outage');
-  assert.equal(during.body['chain']['connected'], false);
+  log('chain reported unreachable', { after_s: entry['detected_after_s'], chain: during.body['chain'] });
   assert.ok(during.body['chain']['unhealthy_since']);
+  assert.equal(await healthStatus(), 200, '/health stays 200 while only the chain is unreachable');
   assert.ok(during.body['funding'], 'last known funding is still reported');
 
   // 3. Event B arrives during the outage and waits in the queue.
@@ -134,14 +131,17 @@ async function outage(mode: string) {
   if (remaining > 0) await sleep(remaining);
   const bDuring = await call('GET', `/v1/events/${b}`);
   assert.equal(bDuring.body['status'], 'pending', `event B during the outage: ${JSON.stringify(bDuring.body)}`);
-  const stillDown = await health();
-  assert.equal(stillDown.status, 503, 'still degraded at the end of the outage');
+  const stillDown = await call('GET', '/v1/status');
+  assert.equal(stillDown.body['chain']?.['connected'], false, 'still unreachable at the end of the outage');
 
   // 4. The connection comes back; the bridge recovers without a restart.
   await setProxy('forward');
   const restoredAt = Date.now();
   log('outage ended', { lasted_s: Math.round((restoredAt - cutAt) / 1000) });
-  await waitFor('/health to be ok again', 180_000, async () => ((await health()).status === 200 ? true : null));
+  await waitFor('/v1/status to report the chain connected again', 180_000, async () => {
+    const s = await call('GET', '/v1/status');
+    return s.body['chain']?.['connected'] === true;
+  });
   entry['recovered_after_s'] = Math.round((Date.now() - restoredAt) / 1000);
   const after = await call('GET', '/v1/status');
   assert.equal(after.body['chain']['connected'], true);
