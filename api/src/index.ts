@@ -14,10 +14,15 @@ const SINGLETON_LOCK = 7342002;
 async function main(): Promise<void> {
   const config = loadConfig();
   const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 20 });
+  pool.on('error', (err) => log.error('idle database connection failed', { error: errorMessage(err) }));
   const applied = await migrate(pool);
   if (applied.length) log.info('migrations applied', { applied });
 
   const lockClient = await pool.connect();
+  lockClient.on('error', (err) => {
+    log.error('database connection holding the singleton lock failed; exiting', { error: errorMessage(err) });
+    process.exit(1);
+  });
   const lock = await lockClient.query('SELECT pg_try_advisory_lock($1) AS ok', [SINGLETON_LOCK]);
   if (!lock.rows[0]?.ok) {
     throw new Error('another bridge instance already holds the database lock; run exactly one instance');

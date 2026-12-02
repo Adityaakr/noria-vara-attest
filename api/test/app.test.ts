@@ -7,7 +7,6 @@ import { randomBytes } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
 import { createApp, type Verifier } from '../src/app.js';
-import { employeeIdHash, eventTypeCode, unixSeconds } from '../src/canonical.js';
 import type { OnchainRecord } from '../src/chain.js';
 import { EventStore, migrate } from '../src/db.js';
 import type { DispatcherLike } from '../src/dispatcher.js';
@@ -17,6 +16,17 @@ const DB_URL = process.env['TEST_DATABASE_URL'];
 const TOKEN = 'test-token-0123456789abcdef';
 const SECRET = 'test-employee-secret-0123456789abcdef';
 const PROGRAM_ID = `0x${'ab'.repeat(32)}` as const;
+
+/**
+ * On-chain fields of the spec example, computed outside the bridge:
+ * employee_id_hash with openssl (HMAC-SHA256(HMAC-SHA256(SECRET, "noria-vara-attest/employee-id/v1/vann-sport-pueblito"), "441")),
+ * occurred_at_unix with `date -u` for 2026-12-02T15:04:12Z, event_type_code (time_punch=1, break_start=3) as recorded in the README e2e run.
+ */
+const SPEC_EXAMPLE_ONCHAIN = {
+  employee_id_hash: '0xea8e64ad0d73216544964b373f3c3cfc52ae36a4d80409a0aff0ea444dbc7815',
+  occurred_at_unix: 1796223852,
+  event_type_code: 259,
+} as const;
 
 type Mode = 'finalize' | 'pending' | 'transient' | 'exhausted' | 'conflict';
 
@@ -71,9 +81,7 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
       const record: OnchainRecord = {
         seq: row.onchain_seq!,
         payload_hash: `0x${tamper ? 'de'.repeat(32) : row.payload_hash}`,
-        occurred_at_unix: unixSeconds(row.occurred_at.toISOString()),
-        employee_id_hash: `0x${employeeIdHash(SECRET, row.tenant_id, row.employee_user_id)}`,
-        event_type_code: eventTypeCode(row.event_kind, row.event_type),
+        ...SPEC_EXAMPLE_ONCHAIN,
         recorded_at_block: row.anchored_block,
         recorded_at_ms: 0,
       };

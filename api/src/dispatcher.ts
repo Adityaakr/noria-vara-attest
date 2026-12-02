@@ -25,6 +25,7 @@ export const ErrorCodes = {
   voucherExhausted: 'voucher_exhausted',
   idempotencyConflict: 'idempotency_conflict',
   programRejected: 'program_rejected',
+  signerUnauthorized: 'signer_unauthorized',
 } as const;
 
 class PermanentError extends Error {
@@ -219,7 +220,7 @@ export class Dispatcher implements DispatcherLike {
         if (kind === 'unauthorized') {
           // Configuration problem (signer not registered as a writer); retry after ops fix it.
           throw new RetryableError(
-            ErrorCodes.programRejected,
+            ErrorCodes.signerUnauthorized,
             `signer ${this.sender.address} is not a writer of program ${row.program_id}`,
           );
         }

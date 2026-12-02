@@ -307,7 +307,8 @@ check passes.
 }
 ```
 
-`program_state_root` is the state root of the block the program was read at. `payload_hash_on_chain`
+`program_state_root` is the state root of the block where the record was written
+(`record.recorded_at_block`). `payload_hash_on_chain`
 and `payload_hash_recomputed` are plain hex like `payload_hash`.
 
 ### GET /v1/status and GET /health
@@ -616,7 +617,8 @@ Estimated cost (from the measurements above; check again on testnet before mainn
   under its key in the program, so there is no batch tree to prove membership in. The proof is the
   program state itself: `/verify` reads the record from the chain and compares hashes, and anyone
   can repeat that with the IDL and a public RPC node.
-- **program_state_root** is the state root of the finalized block the record was read at.
+- **program_state_root** is the state root of the block where the record was written
+  (`recorded_at_block`).
 - **409 only for a different payload.** The same key with the same payload returns `200` and the
   same event (the spec's NorIA logic treats that case as success anyway).
 - **Responses carry extra fields** (`network`, `idempotency_key`, `attempts`, on-chain values,

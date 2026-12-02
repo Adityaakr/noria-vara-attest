@@ -153,7 +153,8 @@ export class Funding {
     const now = this.currentBlock ?? (await this.chain.bestNumber());
     if (!this.voucherId) this.voucherId = await this.findVoucher(now);
     if (this.voucherId) {
-      const details = await this.chain.api.voucher.getDetails(this.spender.address, this.voucherId).catch(() => null);
+      const vouchers = await this.chain.api.voucher.getAllForAccount(this.spender.address, this.config.programId);
+      const details = vouchers[this.voucherId];
       if (!details || details.expiry <= now) {
         log.warn('voucher missing or expired; a new one will be issued', { voucher_id: this.voucherId });
         this.voucherId = null;
