@@ -517,11 +517,11 @@ keys are rejected.
 
 ### API
 
-`npm test` in `api/` runs 38 tests: the hashing test vectors (RFC 8785 examples and the spec
-example), body validation, the rate limiter, token matching and cursors, plus HTTP tests against a
+`npm test` in `api/` runs 39 tests: the hashing test vectors (RFC 8785 examples and the spec
+example), body validation (including impossible calendar dates), the rate limiter, token matching and cursors, plus HTTP tests against a
 real Postgres with a fake chain: the 200 response shape, an idempotent resend, 409, 202 with
 `poll_url`, 502 then recovery, 503 (before storing and after), an on-chain conflict, 400, 401, 429
-per tenant, list filters and paging, get and 404, and `/verify` (valid, tampered chain record, edited
+per tenant, list filters (including impossible dates) and paging, get and 404, and `/verify` (valid, tampered chain record, edited
 payload). Set `TEST_DATABASE_URL` to run the HTTP tests; without it they are skipped.
 
 ### End to end on a local Vara node
