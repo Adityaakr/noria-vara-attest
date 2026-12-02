@@ -357,9 +357,11 @@ function schemaFields(spec, schema) {
 }
 
 export function renderReference(main, args) {
+  let alive = true;
   mount(main, spinner('Loading the OpenAPI document'));
   loadSpec()
     .then((spec) => {
+      if (!alive) return;
       const ops = operations(spec);
       const tags = spec.tags ?? [];
       const byTag = tags.map((t) => ({ tag: t, ops: ops.filter((o) => (o.op.tags ?? [])[0] === t.name) }));
@@ -414,5 +416,10 @@ export function renderReference(main, args) {
       );
       if (args[0]) document.getElementById(`op-${args[0]}`)?.scrollIntoView({ block: 'start' });
     })
-    .catch((err) => mount(main, notice('err', `Could not load /openapi.json: ${err.message}`)));
+    .catch((err) => {
+      if (alive) mount(main, notice('err', `Could not load /openapi.json: ${err.message}`));
+    });
+  return () => {
+    alive = false;
+  };
 }

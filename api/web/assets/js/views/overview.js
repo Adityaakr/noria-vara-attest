@@ -150,9 +150,11 @@ function renderStatus(el, status, health, ctx) {
       metric(
         s.gas_payment_mode === 'voucher' ? 'Voucher balance' : 'Gas mode',
         s.gas_payment_mode === 'voucher' ? `${voucher ?? '—'} VARA` : 'direct',
-        expiresIn !== null
-          ? `expires in ${formatNumber(expiresIn)} blocks (~${Math.max(0, Math.round((expiresIn * BLOCK_SECONDS) / 86400))} days)`
-          : 'issuer pays directly',
+        s.gas_payment_mode !== 'voucher'
+          ? 'issuer pays directly'
+          : expiresIn !== null
+            ? `expires in ${formatNumber(expiresIn)} blocks (~${Math.max(0, Math.round((expiresIn * BLOCK_SECONDS) / 86400))} days)`
+            : 'expiry not known yet',
         'm-voucher',
       ),
       metric('Issuer balance', issuer === null ? '—' : `${issuer} VARA`, 'project-funded wallet', 'm-issuer'),
