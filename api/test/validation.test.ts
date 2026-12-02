@@ -27,7 +27,10 @@ describe('parseSaveEvent', () => {
   it('reports missing required fields', () => {
     const problems = details({ network: 'vara' });
     for (const field of ['idempotency_key', 'event_kind', 'occurred_at', 'tenant_id', 'employee', 'time_entry_id']) {
-      assert.ok(problems.some((p) => p.startsWith(field)), `missing ${field}`);
+      assert.ok(
+        problems.some((p) => p.startsWith(field)),
+        `missing ${field}`,
+      );
     }
   });
 
@@ -50,6 +53,11 @@ describe('parseSaveEvent', () => {
 
   it('rejects integers that lose precision in JSON', () => {
     assert.ok(details(punch(1, { metadata: { big: 2 ** 60 } })).some((p) => p.startsWith('metadata.big')));
+  });
+
+  it('rejects NUL characters (Postgres JSONB cannot store them)', () => {
+    assert.ok(details(punch(1, { void_reason: 'a\u0000b' })).some((p) => p.startsWith('void_reason')));
+    assert.ok(details(punch(1, { metadata: { 'k\u0000': 1 } })).length > 0);
   });
 
   it('limits the idempotency key to 128 bytes', () => {

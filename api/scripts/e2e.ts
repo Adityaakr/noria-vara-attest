@@ -3,6 +3,7 @@
  *
  * Environment:
  *   API_URL (default http://127.0.0.1:8080), API_TOKEN, VARA_RPC_URL,
+ *   STEADY_EVENTS (default 10, sent one at a time and waited for, like NorIA in production),
  *   LOAD_EVENTS (default 1000), LOAD_CONCURRENCY (default 50), E2E_REPORT (optional JSON output path).
  */
 import assert from 'node:assert/strict';
@@ -15,6 +16,7 @@ import { formatVara } from '../src/config.js';
 const API_URL = process.env['API_URL'] ?? 'http://127.0.0.1:8080';
 const TOKEN = process.env['API_TOKEN'] ?? '';
 const RPC = process.env['VARA_RPC_URL'] ?? 'ws://127.0.0.1:9944';
+const STEADY_EVENTS = Number(process.env['STEADY_EVENTS'] ?? 10);
 const LOAD_EVENTS = Number(process.env['LOAD_EVENTS'] ?? 1000);
 const CONCURRENCY = Number(process.env['LOAD_CONCURRENCY'] ?? 50);
 
@@ -138,7 +140,11 @@ async function main() {
   check('invalid payload 400, biometric field 400, missing token 401');
 
   // --- 4. queries ---------------------------------------------------------------------------
-  await waitFor(async () => (await call('GET', `/v1/events/${eventId}`)).body['status'] === 'finalized', 60_000, 'finality');
+  await waitFor(
+    async () => (await call('GET', `/v1/events/${eventId}`)).body['status'] === 'finalized',
+    60_000,
+    'finality',
+  );
   const detail = await call('GET', `/v1/events/${eventId}`);
   assert.equal(detail.body['status'], 'finalized');
   check('GET /v1/events/{id}', { status: detail.body['status'], explorer_url: detail.body['chain']['explorer_url'] });
@@ -150,7 +156,10 @@ async function main() {
   ]) {
     const list = await call('GET', `/v1/events?${query}`);
     assert.equal(list.status, 200);
-    assert.ok(list.body['results'].some((r: Json) => r['event_id'] === eventId), query);
+    assert.ok(
+      list.body['results'].some((r: Json) => r['event_id'] === eventId),
+      query,
+    );
   }
   check('GET /v1/events filters (time_entry_id, idempotency_key, employee_user_id + from/to)');
 
@@ -164,13 +173,54 @@ async function main() {
     program_state_root: verify.body['program_state_root'],
   });
 
-  // --- 5. load test -------------------------------------------------------------------------
+  const issuer = funding['issuer'] as string;
+  const voucher = funding['voucher_id'] as string | null;
+  // What the project spent: issuer plus voucher (top-ups only move funds between the two).
+  const projectFunds = async () => {
+    const current = (await call('GET', '/v1/status')).body['funding']['voucher_id'] as string | null;
+    assert.equal(current, voucher, 'the voucher was not replaced during the run');
+    return (await balance(issuer)) + (await balance(voucher));
+  };
+  // Substrate's fee multiplier (FixedU128, 1.0 = no congestion surcharge).
+  const feeMultiplier = async () =>
+    (Number((await api.query.transactionPayment.nextFeeMultiplier()).toBigInt()) / 1e18).toFixed(6);
+
+  // --- 5. steady traffic: one synchronous POST at a time ------------------------------------
+  if (STEADY_EVENTS > 0) {
+    const run = randomUUID().slice(0, 8);
+    const fundsBefore = await projectFunds();
+    const multiplierBefore = await feeMultiplier();
+    const latencies: number[] = [];
+    for (let i = 0; i < STEADY_EVENTS; i++) {
+      const res = await call('POST', '/v1/saveevent', {
+        ...SPEC_EXAMPLE,
+        idempotency_key: `e2e:${run}:steady:${i}:v1`,
+        time_entry_id: 2_000_000 + i,
+        event_type: i % 2 ? 'clock_out' : 'clock_in',
+        occurred_at: new Date(Date.UTC(2026, 11, 2, 9) + i * 60_000).toISOString(),
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      latencies.push(res.ms);
+    }
+    await sleep(3000);
+    const spent = fundsBefore - (await projectFunds());
+    const perEvent = spent / BigInt(STEADY_EVENTS);
+    report['steady_test'] = {
+      events: STEADY_EVENTS,
+      mode: 'one synchronous POST at a time (waits for finality)',
+      save_latency_ms: { p50: percentile(latencies, 50), max: percentile(latencies, 100) },
+      fee_multiplier: { before: multiplierBefore, after: await feeMultiplier() },
+      vara_per_event: formatVara(perEvent),
+      vara_per_1000_events: formatVara(perEvent * 1000n),
+    };
+    check('steady traffic', report['steady_test']);
+  }
+
+  // --- 6. load test -------------------------------------------------------------------------
   if (LOAD_EVENTS > 0) {
     const run = randomUUID().slice(0, 8);
-    const issuer = funding['issuer'] as string;
-    const voucher = (await call('GET', '/v1/status')).body['funding']['voucher_id'] as string | null;
-    const issuerBefore = await balance(issuer);
-    const voucherBefore = await balance(voucher);
+    const fundsBefore = await projectFunds();
+    const multiplierBefore = await feeMultiplier();
     const recordsBefore = (await call('GET', '/v1/status')).body['program_records'] as number;
     const bestBefore = (await api.rpc.chain.getHeader()).number.toNumber();
 
@@ -215,13 +265,8 @@ async function main() {
     const queue = final.body['queue'] as Record<string, number>;
     const bestAfter = (await api.rpc.chain.getHeader()).number.toNumber();
 
-    // Funds can move from issuer to voucher (top-ups); the sum of both is what the project spent.
     await sleep(3000);
-    const issuerAfter = await balance(issuer);
-    const voucherNow = (await call('GET', '/v1/status')).body['funding']['voucher_id'] as string | null;
-    assert.equal(voucherNow, voucher, 'the voucher was not replaced during the load test');
-    const voucherAfter = await balance(voucherNow);
-    const spent = issuerBefore + voucherBefore - (issuerAfter + voucherAfter);
+    const spent = fundsBefore - (await projectFunds());
     const perEvent = spent / BigInt(LOAD_EVENTS);
 
     // Sample verification of load events.
@@ -237,12 +282,17 @@ async function main() {
       http_status_counts: codes,
       accept_seconds: +(acceptedMs / 1000).toFixed(2),
       accept_rate_per_second: +(LOAD_EVENTS / (acceptedMs / 1000)).toFixed(1),
-      accept_latency_ms: { p50: percentile(latencies, 50), p95: percentile(latencies, 95), max: percentile(latencies, 100) },
+      accept_latency_ms: {
+        p50: percentile(latencies, 50),
+        p95: percentile(latencies, 95),
+        max: percentile(latencies, 100),
+      },
       all_confirmed_seconds: +(confirmedMs / 1000).toFixed(2),
       all_finalized_seconds: +(finalizedMs / 1000).toFixed(2),
       chain_throughput_events_per_second: +(LOAD_EVENTS / (confirmedMs / 1000)).toFixed(2),
       blocks_used: bestAfter - bestBefore,
       final_queue: queue,
+      fee_multiplier: { before: multiplierBefore, after: await feeMultiplier() },
       vara_spent_total: formatVara(spent),
       vara_per_event: formatVara(perEvent),
       vara_per_1000_events: formatVara(perEvent * 1000n),

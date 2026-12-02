@@ -16,6 +16,7 @@
 use core::cell::RefCell;
 use sails_rs::collections::{BTreeMap, BTreeSet};
 use sails_rs::prelude::*;
+use sha2::{Digest, Sha256};
 
 /// Longest accepted idempotency key, in bytes. Bounds per-record storage.
 pub const MAX_KEY_LEN: usize = 128;
@@ -100,12 +101,24 @@ pub enum AttestEvents {
     },
 }
 
+/// Map key of a record: SHA-256 of its idempotency key.
+///
+/// Fixed-size keys are stored inside the map's nodes, so a lookup touches only a few memory pages.
+/// String keys live in their own heap allocations, and comparing against each one touches another
+/// page. Gear charges gas per memory page a message touches, so with string keys the cost per event
+/// kept growing with the size of the log (about 2.5 times after 40,000 records).
+pub type RecordKey = [u8; 32];
+
+pub fn record_key(idempotency_key: &str) -> RecordKey {
+    Sha256::digest(idempotency_key.as_bytes()).into()
+}
+
 /// Program state.
 #[derive(Default)]
 pub struct AttestState {
     pub admin: ActorId,
     pub writers: BTreeSet<ActorId>,
-    pub records: BTreeMap<String, TimeEventRecord>,
+    pub records: BTreeMap<RecordKey, TimeEventRecord>,
     pub total_records: u64,
 }
 
@@ -146,7 +159,8 @@ impl Attest<'_> {
             return Err(AttestError::InvalidKey);
         }
 
-        if let Some(existing) = state.records.get(&idempotency_key) {
+        let key = record_key(&idempotency_key);
+        if let Some(existing) = state.records.get(&key) {
             if existing.payload_hash != payload_hash {
                 return Err(AttestError::HashMismatch {
                     existing_payload_hash: existing.payload_hash,
@@ -170,7 +184,7 @@ impl Attest<'_> {
             recorded_at_block,
             recorded_at_ms: Syscall::block_timestamp(),
         };
-        state.records.insert(idempotency_key.clone(), record);
+        state.records.insert(key, record);
         state.total_records = seq;
         drop(state);
 
@@ -229,7 +243,11 @@ impl Attest<'_> {
     /// The stored record for `idempotency_key`, if any.
     #[export]
     pub fn get_record(&self, idempotency_key: String) -> Option<TimeEventRecord> {
-        self.state.borrow().records.get(&idempotency_key).cloned()
+        self.state
+            .borrow()
+            .records
+            .get(&record_key(&idempotency_key))
+            .cloned()
     }
 
     /// Admin, writers and record count.

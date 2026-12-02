@@ -21,9 +21,15 @@ export interface FundingStatus {
   checked_at: string | null;
 }
 
-/** Rough upper bound for one RecordTimeEvent message (fee + gas); refined from observed costs. */
-const DEFAULT_MESSAGE_COST = VARA / 2n;
+/**
+ * Budget for one RecordTimeEvent while it is in flight: the transaction fee plus the gas held until
+ * the unused part is refunded. A dev node measures about 0.24 VARA actually spent per event; the
+ * budget is set higher so that local spend tracking errs on the safe side.
+ */
+const MESSAGE_COST = VARA / 2n;
 const REFRESH_INTERVAL_MS = 15_000;
+/** Shortest gap between balance checks triggered by local spend tracking. */
+const MIN_REFRESH_GAP_MS = 2_000;
 
 /**
  * Keeps the gas payment working.
@@ -45,7 +51,9 @@ export class Funding {
   private lastError: string | null = null;
   private checkedAt = 0;
   private refreshing: Promise<void> | null = null;
-  private messageCost = DEFAULT_MESSAGE_COST;
+  private readonly messageCost = MESSAGE_COST;
+  /** Budget counted for messages prepared since the last on-chain balance check. */
+  private spentSinceCheck = 0n;
 
   constructor(
     private readonly chain: VaraChain,
@@ -58,26 +66,43 @@ export class Funding {
     return this.config.gasPaymentMode;
   }
 
-  /** Synchronous check used by the HTTP layer to answer 503 before storing anything. */
+  /**
+   * Synchronous check used by the HTTP layer to answer 503 before storing anything. While funding is
+   * exhausted, each call also starts a balance check (at most every 2 s), so the bridge notices a
+   * refilled wallet on the next request.
+   */
   canAccept(): boolean {
+    if (this.exhausted && Date.now() - this.checkedAt > MIN_REFRESH_GAP_MS) void this.refresh();
     return !this.exhausted;
   }
 
-  /** Called before each submission. Returns the voucher id to use (null in direct mode). */
+  /**
+   * Called before each submission. Returns the voucher id to use (null in direct mode).
+   * Counts each message against the last known balance, so a burst of messages triggers a check
+   * (and a voucher top-up) before the balance actually runs out, not 15 seconds later.
+   */
   async prepare(): Promise<string | null> {
-    if (Date.now() - this.checkedAt > REFRESH_INTERVAL_MS || this.exhausted) await this.refresh();
+    const age = Date.now() - this.checkedAt;
+    if (age > REFRESH_INTERVAL_MS || this.exhausted) {
+      await this.refresh();
+    } else if (this.available() < this.config.voucherMinBalance && age > MIN_REFRESH_GAP_MS) {
+      const refreshing = this.refresh();
+      if (this.available() < this.messageCost * 8n) await refreshing;
+    }
     if (this.exhausted) throw new FundingExhaustedError(this.lastError ?? 'gas funding exhausted');
+    this.spentSinceCheck += this.messageCost;
     return this.mode === 'voucher' ? this.voucherId : null;
+  }
+
+  /** Balance left for messages: last checked balance minus the budget counted since then. */
+  private available(): bigint {
+    const balance = this.mode === 'voucher' ? (this.voucherBalance ?? 0n) : this.spendable();
+    return balance - this.spentSinceCheck;
   }
 
   /** Forces a refresh on the next prepare() (for example after a fee payment failure). */
   invalidate(): void {
     this.checkedAt = 0;
-  }
-
-  /** Records an observed per-message cost so exhaustion checks use realistic numbers. */
-  observeMessageCost(units: bigint): void {
-    if (units > 0n) this.messageCost = (this.messageCost * 3n + units) / 4n;
   }
 
   /** Refreshes balances when the last check is older than `maxAgeMs` (used by GET /v1/status). */
@@ -95,6 +120,7 @@ export class Funding {
   }
 
   private async doRefresh(): Promise<void> {
+    const counted = this.spentSinceCheck;
     try {
       this.currentBlock = await this.chain.bestNumber();
       this.issuerBalance = await this.chain.freeBalance(this.issuerQueue.address);
@@ -106,8 +132,9 @@ export class Funding {
           ? `issuer balance ${formatVara(this.issuerBalance)} VARA is below the reserve plus one message`
           : null;
       } else {
-        await this.refreshVoucher();
+        await this.refreshVoucher(counted);
       }
+      this.spentSinceCheck -= counted;
       this.checkedAt = Date.now();
       if (this.exhausted || this.lowBalance) log.warn('gas funding low', { ...this.status() });
     } catch (err) {
@@ -121,7 +148,8 @@ export class Funding {
     return (this.issuerBalance ?? 0n) - this.config.issuerReserve;
   }
 
-  private async refreshVoucher(): Promise<void> {
+  /** `counted`: budget of messages sent since the last check, some of which the balance may not show yet. */
+  private async refreshVoucher(counted: bigint): Promise<void> {
     const now = this.currentBlock ?? (await this.chain.bestNumber());
     if (!this.voucherId) this.voucherId = await this.findVoucher(now);
     if (this.voucherId) {
@@ -151,7 +179,8 @@ export class Funding {
     if (blocksLeft < this.config.voucherRenewBeforeBlocks) {
       await this.prolong(blocksLeft);
     }
-    if (this.voucherBalance < this.config.voucherMinBalance) {
+    // Errs on the early side: messages counted since the last check may not be in the balance yet.
+    if (this.voucherBalance - counted < this.config.voucherMinBalance) {
       const topUp = this.config.voucherTargetBalance - this.voucherBalance;
       if (this.spendable() >= topUp) {
         await this.topUp(topUp);
@@ -214,7 +243,8 @@ export class Funding {
         event.section === 'gearVoucher' &&
         event.method === 'VoucherIssued' &&
         phase.isApplyExtrinsic &&
-        (event.data as unknown as { spender: { toHex(): string } }).spender.toHex() === accountHex(this.spender.address),
+        (event.data as unknown as { spender: { toHex(): string } }).spender.toHex() ===
+          accountHex(this.spender.address),
     );
     if (!issued) throw new Error('VoucherIssued event not found');
     this.voucherId = (issued.event.data as unknown as { voucherId: { toHex(): string } }).voucherId.toHex();

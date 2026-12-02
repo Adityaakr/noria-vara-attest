@@ -40,6 +40,7 @@ categories = ["cryptography::cryptocurrencies", "no-std", "wasm"]
 
 [workspace.dependencies]
 sails-rs = "2.0.0"
+sha2 = { version = "0.10.9", default-features = false }
 tokio = "1.52.3"
 noria-attest-app = { version = "0.1.0", path = "app" }
 noria-attest-client = { version = "0.1.0", path = "client" }

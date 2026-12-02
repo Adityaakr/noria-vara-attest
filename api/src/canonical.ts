@@ -51,7 +51,9 @@ export function sha256Hex(text: string): string {
  * within a tenant, so auditors can group on-chain records by employee without learning who it is.
  */
 export function employeeIdHash(secret: string, tenantId: string, userId: string | number): string {
-  const tenantKey = createHmac('sha256', secret).update(`noria-vara-attest/employee-id/v1/${tenantId}`, 'utf8').digest();
+  const tenantKey = createHmac('sha256', secret)
+    .update(`noria-vara-attest/employee-id/v1/${tenantId}`, 'utf8')
+    .digest();
   return createHmac('sha256', tenantKey).update(String(userId), 'utf8').digest('hex');
 }
 

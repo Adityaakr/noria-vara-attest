@@ -1,0 +1,26 @@
+{
+  "idempotency_key": "noria:hr:time_entry:99102:v1",
+  "network": "vara",
+  "event_kind": "time_punch",
+  "occurred_at": "2026-12-02T15:04:12.000Z",
+  "recorded_at": "2026-12-02T15:04:12.450Z",
+  "tenant_id": "vann-sport-pueblito",
+  "operating_unit_id": 3,
+  "employee": {
+    "user_id": 441,
+    "employee_number": "1042",
+    "display_name": "María López"
+  },
+  "time_entry_id": 99102,
+  "event_type": "break_start",
+  "source": "digitalpersona",
+  "device": {
+    "device_id": 7,
+    "device_code": "CHEC-PB-01"
+  },
+  "record_status": "active",
+  "is_void": false,
+  "metadata": {
+    "branch_auto_day": false
+  }
+}

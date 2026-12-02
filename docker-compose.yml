@@ -1,0 +1,43 @@
+# Local development stack: Postgres + bridge API (+ an optional Vara dev node).
+#
+#   cp .env.example .env                      # then edit
+#   docker compose --profile node up -d       # Postgres, API and a local Vara dev node
+#   docker compose up -d                      # Postgres and API only (point VARA_RPC_URL at a node)
+#
+# The program must be deployed before the API starts; see the README quick start.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: attest
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d attest"]
+      interval: 5s
+      retries: 20
+
+  vara-node:
+    image: ghcr.io/gear-tech/node:v2.1.1
+    profiles: ["node"]
+    command: ["gear", "--dev", "--tmp", "--rpc-external", "--rpc-cors=all", "--rpc-port", "9944"]
+    ports:
+      - "127.0.0.1:9944:9944"
+
+  api:
+    build: ./api
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/attest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:

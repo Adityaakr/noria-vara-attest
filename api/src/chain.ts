@@ -39,8 +39,7 @@ export interface ProgramError {
 }
 
 export type DecodedReply =
-  | { ok: true; outcome: RecordOutcome }
-  | { ok: false; programError: ProgramError | null; reason: string };
+  { ok: true; outcome: RecordOutcome } | { ok: false; programError: ProgramError | null; reason: string };
 
 export interface Inclusion {
   blockHash: string;
@@ -134,7 +133,9 @@ export class SignerQueue {
         if (status.isInBlock) {
           clearTimeout(timer);
           finish();
-          const queued = result.events.find(({ event }) => event.section === 'gear' && event.method === 'MessageQueued');
+          const queued = result.events.find(
+            ({ event }) => event.section === 'gear' && event.method === 'MessageQueued',
+          );
           let dispatchError: string | null = null;
           if (result.dispatchError) {
             if (result.dispatchError.isModule) {
@@ -221,7 +222,13 @@ export class VaraChain {
 
   encodeRecordTimeEvent(
     programId: string,
-    args: { idempotencyKey: string; payloadHash: string; occurredAtUnix: number; employeeIdHash: string; eventTypeCode: number },
+    args: {
+      idempotencyKey: string;
+      payloadHash: string;
+      occurredAtUnix: number;
+      employeeIdHash: string;
+      eventTypeCode: number;
+    },
   ): HexString {
     const fn = this.attest(programId).functions['RecordTimeEvent'];
     if (!fn) throw new Error('IDL has no RecordTimeEvent');
@@ -234,8 +241,12 @@ export class VaraChain {
     );
   }
 
-  /** Minimum gas for the message from `source`, plus a 20% margin (unused gas is refunded). */
-  async estimateGas(source: string, programId: string, payload: HexString): Promise<bigint> {
+  /**
+   * Gas limit for the message from `source`: the node's minimum times `multiplier`, capped at the
+   * block gas limit. The margin covers state growth from messages that run earlier in the same
+   * block. Gas that is not used is refunded, so a larger margin does not raise the cost.
+   */
+  async estimateGas(source: string, programId: string, payload: HexString, multiplier = 2n): Promise<bigint> {
     const gas = await this.api.program.calculateGas.handle(
       u8aToHex(keyringDecode(source)),
       programId as HexString,
@@ -243,7 +254,9 @@ export class VaraChain {
       0,
       false,
     );
-    return (gas.min_limit.toBigInt() * 12n) / 10n;
+    const limit = gas.min_limit.toBigInt() * multiplier;
+    const cap = this.api.blockGasLimit.toBigInt();
+    return limit < cap ? limit : cap;
   }
 
   /** `gear.sendMessage`, wrapped in `gearVoucher.call` when a voucher id is given. */

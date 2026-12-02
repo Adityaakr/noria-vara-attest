@@ -74,6 +74,11 @@ export class ValidationError extends Error {
   }
 }
 
+function checkText(text: string, path: string, problems: string[]): void {
+  if (!text.isWellFormed()) problems.push(`${path}: string contains invalid Unicode (lone surrogate)`);
+  if (text.includes('\u0000')) problems.push(`${path}: NUL characters (\\u0000) are not supported`);
+}
+
 function checkValues(value: unknown, path: string, problems: string[]): void {
   if (typeof value === 'number') {
     if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
@@ -82,7 +87,7 @@ function checkValues(value: unknown, path: string, problems: string[]): void {
     return;
   }
   if (typeof value === 'string') {
-    if (!value.isWellFormed()) problems.push(`${path}: string contains invalid Unicode (lone surrogate)`);
+    checkText(value, path, problems);
     return;
   }
   if (Array.isArray(value)) {
@@ -92,6 +97,7 @@ function checkValues(value: unknown, path: string, problems: string[]): void {
   if (value && typeof value === 'object') {
     for (const [key, item] of Object.entries(value)) {
       const child = path ? `${path}.${key}` : key;
+      checkText(key, `${child} (key)`, problems);
       if (BIOMETRIC_KEY.test(key)) problems.push(`${child}: biometric data is not accepted`);
       checkValues(item, child, problems);
     }

@@ -17,7 +17,7 @@ export interface DispatcherLike {
   waitForOutcome(eventId: string, timeoutMs: number): Promise<void>;
 }
 
-type Signal = 'finalized' | 'failed' | 'attempt_failed' | 'confirmed';
+type Signal = 'finalized' | 'failed' | 'attempt_failed' | 'exhausted' | 'confirmed';
 
 /** Error codes stored on events (and used for API error responses). */
 export const ErrorCodes = {
@@ -98,7 +98,9 @@ export class Dispatcher implements DispatcherLike {
   waitForOutcome(eventId: string, timeoutMs: number): Promise<void> {
     return new Promise((resolve) => {
       const onSignal = (signal: Signal) => {
-        if (signal === 'confirmed') return; // keep waiting for finality until the timeout
+        // Keep waiting for finality, and through retries the dispatcher makes on its own, until the
+        // timeout. Funding exhaustion ends the wait so the caller gets 503 right away.
+        if (signal === 'confirmed' || signal === 'attempt_failed') return;
         done();
       };
       const timer = setTimeout(() => done(), timeoutMs);
@@ -158,9 +160,13 @@ export class Dispatcher implements DispatcherLike {
         employeeIdHash: row.employee_id_hash,
         eventTypeCode: row.event_type_code,
       });
-      const gasLimit = await this.chain.estimateGas(this.sender.address, row.program_id, payload).catch((err) => {
-        throw new RetryableError(ErrorCodes.chainSubmissionFailed, `gas estimation failed: ${errorMessage(err)}`);
-      });
+      // 2x the estimate on the first attempt, 4x on the second, 8x after that (unused gas is refunded).
+      const gasMultiplier = 2n ** BigInt(Math.min(Math.max(row.attempts, 1), 3));
+      const gasLimit = await this.chain
+        .estimateGas(this.sender.address, row.program_id, payload, gasMultiplier)
+        .catch((err) => {
+          throw new RetryableError(ErrorCodes.chainSubmissionFailed, `gas estimation failed: ${errorMessage(err)}`);
+        });
       const tx = this.chain.messageTx(row.program_id, payload, gasLimit, voucherId);
 
       let submitted;
@@ -198,11 +204,16 @@ export class Dispatcher implements DispatcherLike {
       });
       const decoded = this.chain.decodeRecordReply(row.program_id, reply);
       if (!decoded.ok) {
-        const kind = decoded.programError?.kind;
+        if (!decoded.programError) {
+          // Not a program decision (for example "ran out of gas"): the program state was rolled back,
+          // so sending again is safe and records the event once.
+          throw new RetryableError(ErrorCodes.chainSubmissionFailed, decoded.reason);
+        }
+        const kind = decoded.programError.kind;
         if (kind === 'hashMismatch') {
           throw new PermanentError(
             ErrorCodes.idempotencyConflict,
-            `the program already holds this idempotency key with payload hash ${decoded.programError?.existingPayloadHash}`,
+            `the program already holds this idempotency key with payload hash ${decoded.programError.existingPayloadHash}`,
           );
         }
         if (kind === 'unauthorized') {
@@ -255,7 +266,7 @@ export class Dispatcher implements DispatcherLike {
         code,
         error: message,
       });
-      this.signal(row.event_id, 'attempt_failed');
+      this.signal(row.event_id, code === ErrorCodes.voucherExhausted ? 'exhausted' : 'attempt_failed');
     } catch (storeErr) {
       log.error('could not record event failure', { event_id: row.event_id, error: errorMessage(storeErr) });
     }

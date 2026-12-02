@@ -19,11 +19,11 @@ describe('canonicalize (RFC 8785)', () => {
     const input = {
       '€': 'Euro Sign',
       '\r': 'Carriage Return',
-      'דּ': 'Hebrew Letter Dalet With Dagesh',
+      דּ: 'Hebrew Letter Dalet With Dagesh',
       '1': 'One',
       '😀': 'Emoji: Grinning Face',
       '\u0080': 'Control',
-      'ö': 'Latin Small Letter O With Diaeresis',
+      ö: 'Latin Small Letter O With Diaeresis',
     };
     // Object.keys would move "1" first (integer-like keys), so compare the serialized text.
     const order = ['\r', '1', '\u0080', 'ö', '€', '😀', 'דּ'] as const;

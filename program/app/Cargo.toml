@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 sails-rs.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 sails-rs = { workspace = true, features = ["std"] }

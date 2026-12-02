@@ -144,8 +144,8 @@ export function loadConfig(env: Env = process.env): Config {
     gasPaymentMode,
     issuerSeed: str(env, 'ISSUER_SEED'),
     spenderSeed,
-    voucherTargetBalance: vara(env, 'VOUCHER_TARGET_BALANCE_VARA', '100'),
-    voucherMinBalance: vara(env, 'VOUCHER_MIN_BALANCE_VARA', '20'),
+    voucherTargetBalance: vara(env, 'VOUCHER_TARGET_BALANCE_VARA', '300'),
+    voucherMinBalance: vara(env, 'VOUCHER_MIN_BALANCE_VARA', '100'),
     voucherDurationBlocks: int(env, 'VOUCHER_DURATION_BLOCKS', 403_200, 1), // about 14 days at 3 s blocks
     voucherRenewBeforeBlocks: int(env, 'VOUCHER_RENEW_BEFORE_BLOCKS', 28_800, 1), // about 1 day
     issuerReserve: vara(env, 'ISSUER_RESERVE_VARA', '10'),

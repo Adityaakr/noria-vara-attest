@@ -217,13 +217,24 @@ export function createApp(deps: AppDeps): Hono<Env> {
   }
 
   function respondState(c: Context, row: EventRow) {
-    const ref = { event_id: row.event_id, idempotency_key: row.idempotency_key, poll_url: `/v1/events/${row.event_id}` };
+    const ref = {
+      event_id: row.event_id,
+      idempotency_key: row.idempotency_key,
+      poll_url: `/v1/events/${row.event_id}`,
+    };
     if (row.status === 'confirmed' || row.status === 'finalized') return c.json(presentSaved(row, template), 200);
     if (row.status === 'failed') {
       if (row.error_code === ErrorCodes.idempotencyConflict) {
         return fail(c, 409, ErrorCodes.idempotencyConflict, row.last_error ?? 'idempotency conflict', false, ref);
       }
-      return fail(c, 502, ErrorCodes.chainSubmissionFailed, row.last_error ?? 'chain submission failed', row.error_code !== ErrorCodes.programRejected, ref);
+      return fail(
+        c,
+        502,
+        ErrorCodes.chainSubmissionFailed,
+        row.last_error ?? 'chain submission failed',
+        row.error_code !== ErrorCodes.programRejected,
+        ref,
+      );
     }
     if (row.status === 'queued' && row.error_code === ErrorCodes.voucherExhausted) {
       return fail(c, 503, ErrorCodes.voucherExhausted, row.last_error ?? 'gas voucher exhausted', true, ref);
@@ -260,7 +271,13 @@ export function createApp(deps: AppDeps): Hono<Env> {
       const wait = writeLimiter.take(`tenant:${event.tenant_id}`);
       if (wait > 0) {
         c.header('Retry-After', String(wait));
-        return fail(c, 429, 'rate_limited', `rate limit for tenant ${event.tenant_id} exceeded; retry in ${wait}s`, true);
+        return fail(
+          c,
+          429,
+          'rate_limited',
+          `rate limit for tenant ${event.tenant_id} exceeded; retry in ${wait}s`,
+          true,
+        );
       }
 
       const hash = payloadHash(body);
@@ -268,7 +285,13 @@ export function createApp(deps: AppDeps): Hono<Env> {
       if (existing) return respondExisting(c, existing, hash);
 
       if (!funding.canAccept()) {
-        return fail(c, 503, ErrorCodes.voucherExhausted, 'gas funding is exhausted; the issuer wallet needs VARA', true);
+        return fail(
+          c,
+          503,
+          ErrorCodes.voucherExhausted,
+          'gas funding is exhausted; the issuer wallet needs VARA',
+          true,
+        );
       }
 
       const { created, row } = await store.insertOrGet({
@@ -290,7 +313,11 @@ export function createApp(deps: AppDeps): Hono<Env> {
         program_id: config.programId,
       });
       if (!created) return respondExisting(c, row, hash);
-      log.info('event accepted', { event_id: row.event_id, idempotency_key: row.idempotency_key, tenant_id: row.tenant_id });
+      log.info('event accepted', {
+        event_id: row.event_id,
+        idempotency_key: row.idempotency_key,
+        tenant_id: row.tenant_id,
+      });
       return settle(c, row);
     },
   );
@@ -303,7 +330,12 @@ export function createApp(deps: AppDeps): Hono<Env> {
         ErrorCodes.idempotencyConflict,
         'this idempotency_key was already used with a different payload',
         false,
-        { event_id: row.event_id, idempotency_key: row.idempotency_key, payload_hash: row.payload_hash, submitted_payload_hash: hash },
+        {
+          event_id: row.event_id,
+          idempotency_key: row.idempotency_key,
+          payload_hash: row.payload_hash,
+          submitted_payload_hash: hash,
+        },
       );
     }
     if (row.status === 'confirmed' || row.status === 'finalized') return c.json(presentSaved(row, template), 200);
@@ -313,7 +345,13 @@ export function createApp(deps: AppDeps): Hono<Env> {
         return respondState(c, row);
       }
       if (!funding.canAccept()) {
-        return fail(c, 503, ErrorCodes.voucherExhausted, 'gas funding is exhausted; the issuer wallet needs VARA', true);
+        return fail(
+          c,
+          503,
+          ErrorCodes.voucherExhausted,
+          'gas funding is exhausted; the issuer wallet needs VARA',
+          true,
+        );
       }
       await store.revive(row.event_id);
     }

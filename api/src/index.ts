@@ -24,7 +24,11 @@ async function main(): Promise<void> {
   }
 
   const chain = await VaraChain.connect(config.rpcUrl);
-  log.info('connected to Vara', { rpc: config.rpcUrl, network: config.varaNetwork, spec_version: chain.api.specVersion });
+  log.info('connected to Vara', {
+    rpc: config.rpcUrl,
+    network: config.varaNetwork,
+    spec_version: chain.api.specVersion,
+  });
   if (!(await chain.programExists(config.programId))) {
     throw new Error(`program ${config.programId} does not exist on ${config.varaNetwork}`);
   }

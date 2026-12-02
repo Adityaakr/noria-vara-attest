@@ -8,7 +8,7 @@
 # same runtime as Vara mainnet), and Postgres client/server tools (initdb, pg_ctl) when DATABASE_URL is unset.
 #
 # Options (environment): GEAR_BIN, RPC_PORT (9944), API_PORT (8080), PG_PORT (55432), DATABASE_URL,
-#   LOAD_EVENTS (1000), LOAD_CONCURRENCY (50), MAX_INFLIGHT (128), E2E_WORK_DIR (temp dir).
+#   STEADY_EVENTS (10), LOAD_EVENTS (1000), LOAD_CONCURRENCY (50), MAX_INFLIGHT (128), E2E_WORK_DIR (temp dir).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,9 +41,11 @@ wait_for() { # <label> <seconds> <command...>
   return 1
 }
 
-rpc_up() {
+# True once the node answers RPC and has produced block #2 (gas estimation needs a block author).
+node_ready() {
   curl -sf -H 'Content-Type: application/json' \
-    -d '{"id":1,"jsonrpc":"2.0","method":"system_health","params":[]}' "http://127.0.0.1:$RPC_PORT"
+    -d '{"id":1,"jsonrpc":"2.0","method":"chain_getHeader","params":[]}' "http://127.0.0.1:$RPC_PORT" |
+    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.exit(parseInt(JSON.parse(s).result.number,16)>=2?0:1))'
 }
 
 echo "== work dir: $WORK"
@@ -60,7 +62,7 @@ echo "== starting the Vara dev node ($("$GEAR_BIN" --version))"
 "$GEAR_BIN" --dev --tmp --rpc-port "$RPC_PORT" --port $((RPC_PORT + 1000)) --no-prometheus --no-telemetry \
   >"$WORK/gear.log" 2>&1 &
 PIDS+=("$!")
-wait_for "the Vara node" 60 rpc_up
+wait_for "the Vara node" 90 node_ready
 RPC="ws://127.0.0.1:$RPC_PORT"
 
 if [ -z "${DATABASE_URL:-}" ]; then
@@ -95,7 +97,7 @@ wait_for "the API" 90 curl -sf "http://127.0.0.1:$API_PORT/health"
 
 echo "== running end-to-end checks"
 (cd "$ROOT/api" && API_URL="http://127.0.0.1:$API_PORT" API_TOKEN="$API_TOKEN" \
-  LOAD_EVENTS="${LOAD_EVENTS:-1000}" LOAD_CONCURRENCY="${LOAD_CONCURRENCY:-50}" \
+  STEADY_EVENTS="${STEADY_EVENTS:-10}" LOAD_EVENTS="${LOAD_EVENTS:-1000}" LOAD_CONCURRENCY="${LOAD_CONCURRENCY:-50}" \
   E2E_REPORT="$WORK/e2e-report.json" node --import tsx scripts/e2e.ts) | tee "$WORK/e2e.log"
 
 echo "== report: $WORK/e2e-report.json (logs: $WORK/api.log, $WORK/gear.log)"

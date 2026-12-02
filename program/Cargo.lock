@@ -3429,6 +3429,7 @@ name = "noria-attest-app"
 version = "0.1.0"
 dependencies = [
  "sails-rs",
+ "sha2 0.10.9",
 ]
 
 [[package]]

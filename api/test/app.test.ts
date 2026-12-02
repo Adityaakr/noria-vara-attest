@@ -139,7 +139,10 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     assert.match(body['event_id'], /^[0-9a-f-]{36}$/);
     assert.match(body['chain']['extrinsic_hash'], /^0x[0-9a-f]{64}$/);
     assert.equal(body['chain']['program_id'], PROGRAM_ID);
-    assert.equal(body['chain']['explorer_url'], `https://vara-testnet.subscan.io/extrinsic/${body['chain']['extrinsic_hash']}`);
+    assert.equal(
+      body['chain']['explorer_url'],
+      `https://vara-testnet.subscan.io/extrinsic/${body['chain']['extrinsic_hash']}`,
+    );
     assert.deepEqual(body['verification'], { merkle_root: null, inclusion_proof: null });
   });
 
@@ -248,8 +251,12 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     const page1 = (await (await get('/v1/events?employee_user_id=777&limit=2')).json()) as any;
     assert.equal(page1.results.length, 2);
     assert.ok(page1.next_cursor);
-    const page2 = (await (await get(`/v1/events?employee_user_id=777&limit=2&cursor=${page1.next_cursor}`)).json()) as any;
-    const page3 = (await (await get(`/v1/events?employee_user_id=777&limit=2&cursor=${page2.next_cursor}`)).json()) as any;
+    const page2 = (await (
+      await get(`/v1/events?employee_user_id=777&limit=2&cursor=${page1.next_cursor}`)
+    ).json()) as any;
+    const page3 = (await (
+      await get(`/v1/events?employee_user_id=777&limit=2&cursor=${page2.next_cursor}`)
+    ).json()) as any;
     const ids = [...page1.results, ...page2.results, ...page3.results].map((r: any) => r.time_entry_id);
     assert.deepEqual(ids, [4004, 4003, 4002, 4001, 4000]);
     assert.equal(page3.next_cursor, null);
