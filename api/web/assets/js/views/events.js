@@ -137,13 +137,15 @@ function renderList(main, ctx) {
   if (!token.get()) return needToken(main, ctx, 'Events');
   const results = h('section', { class: 'card', 'aria-labelledby': 'events-title', 'aria-live': 'polite' });
   let alive = true;
+  let run = 0;
 
   async function load() {
+    const mine = ++run;
     mount(results, spinner('Loading events'));
     const query = { ...state.filters, cursor: state.cursors[state.page] ?? undefined };
     const url = buildUrl('/v1/events', {}, query);
     const ex = await call('GET', url);
-    if (!alive) return;
+    if (!alive || mine !== run) return;
     if (!ex.ok) {
       mount(results, notice('err', describeFailure(ex)), exchangeView(ex));
       return;

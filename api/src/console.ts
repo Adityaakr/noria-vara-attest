@@ -12,10 +12,6 @@ const TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.json': 'application/json; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
 };
 
 /**
@@ -74,7 +70,6 @@ export function mountConsole(app: Hono<any>, files: Map<string, ConsoleFile>): v
     });
   const index = files.get('/index.html')!;
   app.get('/', () => send(index));
-  app.get('/index.html', () => send(index));
   app.get('/assets/*', (c, next) => {
     const file = files.get(c.req.path);
     return file ? send(file) : next();

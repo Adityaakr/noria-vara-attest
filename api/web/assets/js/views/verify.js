@@ -131,6 +131,7 @@ function result(v) {
 
 export function renderVerify(main, args, ctx) {
   let alive = true;
+  let runs = 0;
   const out = h('div', { class: 'stack', id: 'verify-out', 'aria-live': 'polite' });
   const input = h('input', {
     id: 'verify-id',
@@ -142,6 +143,7 @@ export function renderVerify(main, args, ctx) {
   });
 
   async function run(id) {
+    const mine = ++runs;
     if (!token.get()) {
       mount(
         out,
@@ -163,7 +165,7 @@ export function renderVerify(main, args, ctx) {
     }
     mount(out, spinner('Reading the program state at the latest finalized block'));
     const ex = await call('GET', `/v1/events/${encodeURIComponent(id)}/verify`);
-    if (!alive) return;
+    if (!alive || mine !== runs) return;
     if (!ex.ok) {
       mount(out, notice('err', describeFailure(ex)), exchangeView(ex, { open: true }));
       return;

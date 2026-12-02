@@ -1,7 +1,7 @@
 // API reference, rendered from /openapi.json, with a live "Send request" panel per operation.
 import { buildUrl, call, curlFor, exchangeView, loadSpec, token } from '../api.js';
 import { codeBlock, h, jsonView, mount, notice, prose, spinner } from '../dom.js';
-import { freshExample, mainnetGuard } from '../sample.js';
+import { demoExample, freshExample, mainnetGuard } from '../sample.js';
 
 const METHODS = ['get', 'post', 'put', 'patch', 'delete'];
 
@@ -138,7 +138,7 @@ function tryPanel(spec, { path, method, op }) {
   const reqBody = op.requestBody?.content?.['application/json'];
   let bodyArea = null;
   if (reqBody) {
-    const example = op.operationId === 'saveEvent' ? freshExample(reqBody.example) : reqBody.example;
+    const example = op.operationId === 'saveEvent' ? demoExample(reqBody.example) : reqBody.example;
     bodyArea = h('textarea', {
       id: `try-${op.operationId}-body`,
       rows: 16,
@@ -148,7 +148,7 @@ function tryPanel(spec, { path, method, op }) {
     bodyArea.value = JSON.stringify(example, null, 2);
   }
 
-  const guard = method === 'POST' ? mainnetGuard(network) : { el: null, ok: () => true };
+  const guard = method === 'POST' ? mainnetGuard(network) : null;
   const out = h('div', { class: 'stack', 'aria-live': 'polite' });
   const needsToken = !isPublic(spec, op);
 
@@ -183,8 +183,9 @@ function tryPanel(spec, { path, method, op }) {
       );
       return;
     }
-    if (!guard.ok()) {
-      mount(out, notice('warn', 'Tick the mainnet confirmation first.'));
+    const blocked = guard?.blocked();
+    if (blocked) {
+      mount(out, notice('warn', blocked));
       return;
     }
     let body;
@@ -255,12 +256,14 @@ function tryPanel(spec, { path, method, op }) {
             'span',
             {},
             'Request body',
-            op.operationId === 'saveEvent' ? h('small', {}, ' · spec example with a fresh idempotency key') : null,
+            op.operationId === 'saveEvent'
+              ? h('small', {}, ' · spec example under the demo tenant, with a fresh idempotency key')
+              : null,
           ),
           bodyArea,
         )
       : null,
-    guard.el,
+    guard?.el,
     h('div', { class: 'form-actions' }, button, curlBtn),
     out,
   );

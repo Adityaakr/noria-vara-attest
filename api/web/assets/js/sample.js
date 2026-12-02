@@ -1,6 +1,10 @@
 // Builds valid saveevent bodies for the demos, each with a fresh idempotency key.
 import { h } from './dom.js';
 
+/** Console sends are stored under their own tenant and source, apart from NorIA's events. */
+export const DEMO_TENANT = 'console-demo';
+export const DEMO_SOURCE = 'noria-console';
+
 export const EVENT_TYPES = [
   ['clock_in', 'Clock in'],
   ['break_start', 'Break start'],
@@ -59,7 +63,7 @@ export function buildEvent({
     employee: { user_id: numericUser, employee_number: employeeNumber || null, display_name: displayName },
     time_entry_id: timeEntryId,
     event_type: eventType,
-    source: 'noria-console',
+    source: DEMO_SOURCE,
     device: deviceCode ? { device_id: null, device_code: deviceCode } : null,
     record_status: 'active',
     is_void: false,
@@ -67,7 +71,7 @@ export function buildEvent({
   };
 }
 
-/** The spec example from the OpenAPI document with a fresh key and current times. */
+/** The same body with a fresh key and current times, so sending it records a new event. */
 export function freshExample(example) {
   const id = freshTimeEntryId();
   const now = new Date().toISOString();
@@ -80,12 +84,25 @@ export function freshExample(example) {
   };
 }
 
+/** The spec example from the OpenAPI document as a console send: demo tenant and source, fresh key and times. */
+export function demoExample(example) {
+  return freshExample({ ...example, tenant_id: DEMO_TENANT, source: DEMO_SOURCE });
+}
+
 /**
  * On mainnet a write is a real transaction paid by the project's voucher, so it asks for a tick first.
- * Returns the element (or null off mainnet) and a check function.
+ * `network` is `x-bridge.vara_network` from /openapi.json; until it is known nothing may be sent.
+ * Returns the element (or null off mainnet) and `blocked()`: why a send must not go out, or null.
  */
 export function mainnetGuard(network) {
-  if (network !== 'mainnet') return { el: null, ok: () => true };
+  if (typeof network !== 'string' || !network) {
+    return {
+      el: null,
+      blocked: () =>
+        'Nothing was sent: the bridge’s network is not known because /openapi.json has not loaded. Reload the page and try again.',
+    };
+  }
+  if (network !== 'mainnet') return { el: null, blocked: () => null };
   const box = h('input', { type: 'checkbox', id: `mainnet-ok-${Math.random().toString(36).slice(2, 8)}` });
   const el = h(
     'label',
@@ -98,5 +115,5 @@ export function mainnetGuard(network) {
       'Sending writes a real, permanent record on chain, paid from the project’s gas voucher (about 0.3 VARA). Tick to confirm.',
     ),
   );
-  return { el, ok: () => box.checked };
+  return { el, blocked: () => (box.checked ? null : 'Tick the mainnet confirmation first.') };
 }

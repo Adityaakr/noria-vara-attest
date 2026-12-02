@@ -383,7 +383,7 @@ export function openApiDocument(opts: OpenApiOptions) {
                   seq: 1,
                   anchored_at_block: 6,
                   gear_block_height: 6,
-                  employee_id_hash: '0xbb86af1402155f7e449501fad4e236415051f804019dda4db630c2eda6659d5c',
+                  employee_id_hash: 'bb86af1402155f7e449501fad4e236415051f804019dda4db630c2eda6659d5c',
                   event_type_code: 259,
                   occurred_at_unix: 1796223852,
                 },

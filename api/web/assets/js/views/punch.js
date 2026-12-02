@@ -1,7 +1,15 @@
 // "Record a punch": builds a saveevent body, sends it async, and follows it to finality.
 import { call, describeFailure, exchangeView, lastEvent, loadSpec, token } from '../api.js';
 import { externalLink, formatTime, h, hashView, jsonView, kv, mount, notice } from '../dom.js';
-import { EVENT_TYPES, buildEvent, freshTimeEntryId, localInputToUtc, mainnetGuard, nowLocalInput } from '../sample.js';
+import {
+  DEMO_TENANT,
+  EVENT_TYPES,
+  buildEvent,
+  freshTimeEntryId,
+  localInputToUtc,
+  mainnetGuard,
+  nowLocalInput,
+} from '../sample.js';
 
 const POLL_MS = 2_000;
 const POLL_LIMIT_MS = 5 * 60_000;
@@ -93,9 +101,9 @@ function resultCard(row) {
 
 export function renderPunch(main, _args, ctx) {
   let alive = true;
-  let network = null;
+  let run = 0;
   const guardSlot = h('div');
-  let guard = { el: null, ok: () => true };
+  let guard = mainnetGuard(undefined);
 
   const typeSelect = h(
     'select',
@@ -109,7 +117,7 @@ export function renderPunch(main, _args, ctx) {
     h(
       'div',
       { class: 'form-grid' },
-      input('tenant_id', 'Tenant', 'console-demo', { required: true, maxlength: 256 }),
+      input('tenant_id', 'Tenant', DEMO_TENANT, { required: true, maxlength: 256 }),
       input('user_id', 'Employee user id', '441', { required: true }),
       input('display_name', 'Employee name', 'María López', { required: true, maxlength: 512 }),
       input('employee_number', 'Employee number', '1042'),
@@ -178,6 +186,8 @@ export function renderPunch(main, _args, ctx) {
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const mine = ++run;
+    const stale = () => !alive || mine !== run;
     if (!token.get()) {
       mount(
         progress,
@@ -193,8 +203,9 @@ export function renderPunch(main, _args, ctx) {
       );
       return;
     }
-    if (!guard.ok()) {
-      mount(progress, notice('warn', 'Tick the mainnet confirmation first.'));
+    const blocked = guard.blocked();
+    if (blocked) {
+      mount(progress, notice('warn', blocked));
       return;
     }
     if (sent) updatePreview();
@@ -208,7 +219,7 @@ export function renderPunch(main, _args, ctx) {
     sent = true;
     previewTitle.textContent = 'Request body sent';
     submit.disabled = false;
-    if (!alive) return;
+    if (stale()) return;
     if (!ex.ok) {
       mount(
         progress,
@@ -250,17 +261,18 @@ export function renderPunch(main, _args, ctx) {
     };
     draw();
 
-    while (alive && row.status !== 'finalized' && row.status !== 'failed' && Date.now() - started < POLL_LIMIT_MS) {
+    while (row.status !== 'finalized' && row.status !== 'failed' && Date.now() - started < POLL_LIMIT_MS) {
       await new Promise((r) => setTimeout(r, POLL_MS));
-      if (!alive) return;
+      if (stale()) return;
       const poll = await call('GET', `/v1/events/${saved.event_id}`);
+      if (stale()) return;
       if (poll.ok) {
         row = poll.body;
         exchanges[1] = poll;
         draw();
       }
     }
-    if (alive && row.status !== 'finalized' && row.status !== 'failed') {
+    if (row.status !== 'finalized' && row.status !== 'failed') {
       progress.prepend(
         notice('warn', 'Still not final after 5 minutes. The bridge keeps retrying; check the event later in Events.'),
       );
@@ -300,8 +312,7 @@ export function renderPunch(main, _args, ctx) {
 
   loadSpec()
     .then((spec) => {
-      network = spec['x-bridge']?.vara_network;
-      guard = mainnetGuard(network);
+      guard = mainnetGuard(spec['x-bridge']?.vara_network);
       if (guard.el) mount(guardSlot, guard.el);
     })
     .catch(() => undefined);
