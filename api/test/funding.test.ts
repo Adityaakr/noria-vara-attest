@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { before, describe, it } from 'node:test';
+import { cryptoWaitReady } from '@polkadot/util-crypto';
+import type { KeyringPair } from '@polkadot/keyring/types';
+import { accountHex, keyringPair, type SignerQueue, type VaraChain } from '../src/chain.js';
+import { VARA, loadConfig, parseVara } from '../src/config.js';
+import { Funding, FundingExhaustedError } from '../src/funding.js';
+
+const VOUCHER_ID = `0x${'cd'.repeat(32)}`;
+
+/** A small budget (the local 40 VARA drill in the README used these values). */
+const SMALL = { VOUCHER_TARGET_BALANCE_VARA: '30', VOUCHER_MIN_BALANCE_VARA: '5', ISSUER_RESERVE_VARA: '2' };
+
+function config(overrides: Record<string, string> = {}) {
+  return loadConfig({
+    API_TOKENS: 'a-token-of-sixteen-chars',
+    DATABASE_URL: 'postgres://localhost/attest',
+    VARA_PROGRAM_ID: `0x${'ab'.repeat(32)}`,
+    ISSUER_SEED: '//Alice',
+    SPENDER_SEED: '//Alice//noria-spender',
+    EMPLOYEE_ID_HASH_SECRET: 'x'.repeat(32),
+    ...overrides,
+  });
+}
+
+/**
+ * A chain with an existing voucher. Balances are in VARA strings; top-ups move VARA from the
+ * issuer to the voucher the way the chain does.
+ */
+function setup(opts: { issuer: string; voucher?: string; env?: Record<string, string> }) {
+  const issuer = keyringPair('//Alice');
+  const spender = keyringPair('//Alice//noria-spender');
+  const balances = new Map<string, bigint>([[issuer.address, parseVara(opts.issuer)]]);
+  if (opts.voucher !== undefined) balances.set(VOUCHER_ID, parseVara(opts.voucher));
+  const topUps: bigint[] = [];
+
+  const chain = {
+    existentialDeposit: () => VARA,
+    bestNumber: async () => 100,
+    freeBalance: async (address: string) => balances.get(address) ?? 0n,
+    api: {
+      voucher: {
+        maxDuration: 2_419_200,
+        getAllForAccount: async () =>
+          balances.has(VOUCHER_ID) ? { [VOUCHER_ID]: { owner: accountHex(issuer.address), expiry: 1_000_000 } } : {},
+        update: (_spender: string, _id: string, change: { balanceTopUp?: bigint }) => ({ change }),
+        revoke: () => ({}),
+      },
+    },
+  } as unknown as VaraChain;
+
+  const issuerQueue = {
+    address: issuer.address,
+    submit: async (tx: { change?: { balanceTopUp?: bigint } }) => {
+      const amount = tx.change?.balanceTopUp;
+      if (amount !== undefined) {
+        topUps.push(amount);
+        balances.set(issuer.address, balances.get(issuer.address)! - amount);
+        balances.set(VOUCHER_ID, balances.get(VOUCHER_ID)! + amount);
+      }
+      return { txHash: '0x', included: Promise.resolve({ dispatchError: null, blockNumber: 100 }) };
+    },
+  } as unknown as SignerQueue;
+
+  const env = opts.env ?? SMALL;
+  const funding = new Funding(chain, config(env), issuerQueue, spender as KeyringPair);
+  return { funding, topUps, balances };
+}
+
+describe('Funding', () => {
+  before(() => cryptoWaitReady());
+
+  it('treats a voucher left with the existential deposit as exhausted', async () => {
+    // The state a live 40 VARA drill reached: the voucher kept 1.07 VARA and every message was
+    // refused with "Inability to pay some fees", because 1 VARA has to stay in the voucher.
+    const { funding } = setup({ issuer: '1.9459683807', voucher: '1.0674526617' });
+    await funding.refresh();
+    const status = funding.status();
+    assert.equal(status.exhausted, true);
+    assert.match(status.last_error ?? '', /existential deposit/);
+    assert.equal(funding.canAccept(), false);
+    await assert.rejects(funding.prepare(), FundingExhaustedError);
+  });
+
+  it('keeps sending while the voucher holds the deposit plus one message', async () => {
+    const { funding } = setup({ issuer: '1', voucher: '1.6' });
+    await funding.refresh();
+    assert.equal(funding.status().exhausted, false);
+    assert.equal(funding.status().low_balance, true);
+    assert.equal(await funding.prepare(), VOUCHER_ID);
+  });
+
+  it('tops the voucher up with what the issuer can spare above its reserve', async () => {
+    const { funding, topUps, balances } = setup({ issuer: '10', voucher: '4' });
+    await funding.refresh();
+    assert.deepEqual(topUps, [8n * VARA]); // 10 VARA minus the 2 VARA reserve
+    assert.equal(balances.get(VOUCHER_ID), 12n * VARA);
+    assert.equal(funding.status().exhausted, false);
+  });
+
+  it('tops up to the target when the issuer has enough', async () => {
+    const { funding, topUps } = setup({ issuer: '100', voucher: '4' });
+    await funding.refresh();
+    assert.deepEqual(topUps, [26n * VARA]);
+    assert.equal(funding.status().low_balance, false);
+  });
+
+  it('waits for messages in flight instead of sending one the voucher cannot pay for', async () => {
+    // 3 VARA in the voucher, 1 VARA of it the existential deposit: room for four 0.5 VARA budgets.
+    const { funding } = setup({ issuer: '1', voucher: '3' });
+    for (let i = 0; i < 4; i++) assert.equal(await funding.prepare(), VOUCHER_ID);
+    let fifth = false;
+    const waiting = funding.prepare().then(() => (fifth = true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(fifth, false, 'the fifth message must wait');
+    assert.equal(funding.status().exhausted, false);
+    funding.settle(); // one message reached a block; the next balance check frees its budget
+    await waiting;
+    assert.equal(fifth, true);
+  });
+
+  it('in direct mode keeps at least the existential deposit plus one message in the issuer', async () => {
+    const env = { GAS_PAYMENT_MODE: 'direct', ISSUER_RESERVE_VARA: '1' };
+    const low = setup({ issuer: '1.9', env });
+    await low.funding.refresh();
+    assert.equal(low.funding.status().exhausted, true);
+    assert.match(low.funding.status().last_error ?? '', /1\.5 VARA reserve/);
+
+    const ok = setup({ issuer: '2.1', env });
+    await ok.funding.refresh();
+    assert.equal(ok.funding.status().exhausted, false);
+  });
+});

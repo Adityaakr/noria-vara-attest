@@ -2,77 +2,109 @@
 
 An HTTP bridge that anchors HR time events (clock-ins, breaks, clock-outs) from the NorIA ERP on the
 [Vara Network](https://vara.network/). NorIA posts each event to the bridge. The bridge hashes it,
-records the hash in a small Gear program on Vara, and gives back chain references that anyone can
-check later. Gas is paid by one wallet that the project owners fund. Employees and NorIA never hold
-VARA or keys.
+records the hash in a small Gear program on Vara, and answers with chain references (block, extrinsic,
+Subscan link) that anyone can check later. One project-funded wallet pays all gas through a Vara gas
+voucher. Employees and NorIA never hold VARA or keys.
 
 It implements the "HR attendance blockchain bridge, Vara integration spec" (called "the spec" below).
+Everything you need to run it on Vara mainnet is in this repository: the program, the bridge, the
+deploy and wallet commands, and this guide. You bring a funded wallet, an RPC endpoint (the public one
+works), a Postgres database and a host.
 
-- `program/`: the on-chain program (Rust, [Sails](https://github.com/gear-tech/sails), tested with gtest).
-- `api/`: the bridge service (TypeScript, Node 22, Hono, sails-js, @gear-js/api, Postgres).
-- `scripts/e2e-local.sh`: one command that runs everything against a throwaway local Vara node.
+| Part | What it is |
+|---|---|
+| `program/` | The on-chain program (Rust, [Sails](https://github.com/gear-tech/sails), tested with gtest). Append-only. |
+| `api/` | The bridge service (TypeScript, Node 22, Hono, sails-js, @gear-js/api, Postgres), plus `npm run admin` for wallets and deployment. |
+| `scripts/e2e-local.sh` | One command that runs everything against a throwaway local Vara node. |
+
+**What has been verified.** On Vara mainnet (2026-12-02): a deploy with a 40 VARA issuer and the
+smoke-test budget below, and 21 events through the bridge, all `finalized`. Those runs checked the spec
+example's hash, idempotent resends, `409`, list filters, `/verify`, a crash and restart, and the cost
+(0.2412 VARA per event). On a local Vara node (`gear` v2.1.1, the same runtime version as mainnet): the
+full end-to-end suite, a 1000-event load test, and a drill in which the issuer ran out of VARA and was
+refilled. Not run yet: testnet, and the Docker image or compose file (there was no Docker on the build
+machine).
 
 ## Contents
 
 1. [How it works](#how-it-works)
-2. [Local quick start](#local-quick-start)
-3. [Configuration](#configuration)
-4. [API reference](#api-reference)
-5. [Hashing](#hashing)
-6. [The Vara program](#the-vara-program)
-7. [Gas: voucher and funding](#gas-voucher-and-funding)
+2. [Requirements](#requirements)
+3. [Quick start on a local dev node](#quick-start-on-a-local-dev-node)
+4. [Run it on Vara mainnet or testnet](#run-it-on-vara-mainnet-or-testnet)
+5. [Configuration reference](#configuration-reference)
+6. [Costs](#costs)
+7. [Monitoring](#monitoring)
 8. [Runbook: VARA running out](#runbook-vara-running-out)
-9. [Reliability](#reliability)
-10. [Tests and measured results](#tests-and-measured-results)
-11. [Deployment notes](#deployment-notes)
-12. [Choices where the spec is open](#choices-where-the-spec-is-open)
+9. [NorIA integration](#noria-integration)
+10. [API reference](#api-reference)
+11. [Hashing](#hashing)
+12. [The Vara program](#the-vara-program)
+13. [Reliability](#reliability)
+14. [Security](#security)
+15. [Troubleshooting](#troubleshooting)
+16. [Tests and measured results](#tests-and-measured-results)
+17. [Repository layout](#repository-layout)
+18. [Choices where the spec is open](#choices-where-the-spec-is-open)
 
 ## How it works
 
 ```
- NorIA ERP                         Bridge API (api/)                                Vara network
- ---------                         -----------------                                ------------
- POST /v1/saveevent  ---Bearer--->  1. validate the body, reject biometric fields
-                                    2. payload_hash = SHA-256(RFC 8785 JSON)
-                                    3. store in Postgres (idempotency_key is unique)
-                                    4. dispatcher, one queue per signer:
-                                       RecordTimeEvent ----- gearVoucher.call ------> NoriaAttest program
-                                       (spender signs, voucher pays gas)              stores the hash,
-                                    5. read the reply, wait for finality <---------- emits TimeEventRecorded
-                    <--200/202---   6. answer with block, extrinsic, explorer link
+ NorIA ERP                      Bridge API (api/)                          Vara network
+ ---------                      -----------------                          ------------
+ POST /v1/saveevent --Bearer--> 1. validate the body, reject biometric fields
+                                2. payload_hash = SHA-256(RFC 8785 canonical JSON)
+                                3. store in Postgres (idempotency_key is unique)
+                                4. dispatcher (one nonce queue per signer)
+                                   spender signs RecordTimeEvent,
+                                   sent with gearVoucher.call ---------->  gas voucher pays fee + gas
+                                                                              |
+                                                                              v
+                                                                           NoriaAttest program
+                                                                           stores the hash, emits
+                                5. read the reply, wait for finality <---  TimeEventRecorded
+                <--200/202----  6. answer: block, extrinsic, Subscan link
 
- GET /v1/events ...  ------------>  Postgres index (filters, pagination)
- GET .../verify      ------------>  Sails query GetRecord at the finalized block ---> program state
+ GET /v1/events, /v1/events/{id}   -> Postgres index (filters, paging)
+ GET /v1/events/{id}/verify        -> Sails query GetRecord at the finalized block -> program state
 
-                                    Funding manager: the issuer wallet (project funded)
-                                    issues, tops up and prolongs the spender's voucher
+ Funding manager: the issuer wallet (funded by the project) issues the spender's voucher,
+ tops it up, prolongs it, and reports balances on GET /v1/status.
 ```
 
-What goes on chain for each event is only: the idempotency key, the payload hash, the event time,
-a keyed hash of the employee id, and a small event type code. Names, employee numbers, devices and
-the rest of the payload stay in NorIA and in the bridge's Postgres index.
+Two accounts, both configured only through the environment:
+
+- **Issuer** (`ISSUER_SEED`): the wallet the project funds with VARA. It deploys the program, is its
+  admin, and pays for everything by funding the voucher.
+- **Spender** (`SPENDER_SEED`): a service account with no VARA. It signs each `RecordTimeEvent`
+  message and is the program's registered writer. The voucher, which only works for this program,
+  pays its fees and gas.
+
+What goes on chain for each event is only: the idempotency key, the payload hash, the event time, a
+keyed hash of the employee id, and a small event type code. Names, employee numbers, devices and the
+rest of the payload stay in NorIA and in the bridge's Postgres index.
 
 Writes are idempotent at three levels. NorIA sends an `idempotency_key`. The bridge's database has a
-unique index on it. The program itself refuses a second hash for the same key. Sending the same
-event twice always gives the same `event_id` and writes the chain once.
+unique index on it. The program itself refuses a second hash for the same key. Sending the same event
+twice always gives the same `event_id` and writes the chain once.
 
-By default `POST /v1/saveevent` waits up to `SAVE_WAIT_TIMEOUT_MS` (30 s) for the event to be
-included and finalized, then answers `200` with `finalized` (or `confirmed` if finality is still
-pending). If the time runs out first it answers `202 pending` with a `poll_url`, and a background
-worker keeps going with retries and backoff. A caller can ask for the `202` straight away with the
-header `Prefer: respond-async`.
+`POST /v1/saveevent` waits up to `SAVE_WAIT_TIMEOUT_MS` (30 s) for the event to be included and
+finalized, then answers `200` with `finalized` (or `confirmed` if finality is still pending). If the time
+runs out first it answers `202 pending` with a `poll_url`, and a background worker keeps going with
+retries and backoff. A caller can ask for the `202` straight away with the header
+`Prefer: respond-async`.
 
-## Local quick start
+## Requirements
 
-### Requirements
+| Tool | Needed for | Notes |
+|---|---|---|
+| Rust via `rustup` | building the program | `program/rust-toolchain.toml` pins stable and the `wasm32v1-none` target; rustup installs them on first build. |
+| [Binaryen](https://github.com/WebAssembly/binaryen) `wasm-opt` on `PATH` | building the program | `brew install binaryen` or a release from GitHub. |
+| Node.js 22 and npm | the bridge and `npm run admin` | |
+| PostgreSQL 14 or newer | the bridge's index | Any managed or local Postgres. Migrations run when the bridge starts. |
+| Vara node `gear` v2.1.1 or newer | local runs only | From [get.gear.rs](https://get.gear.rs) (for example `gear-v2.1.1-aarch64-apple-darwin.tar.xz`), or the `ghcr.io/gear-tech/node:v2.1.1` image. |
+| Docker (optional) | running the bridge as a container | Untested so far, see above. |
 
-- Rust with `rustup` (the toolchain and the `wasm32v1-none` target come from `program/rust-toolchain.toml`)
-  and [Binaryen](https://github.com/WebAssembly/binaryen) `wasm-opt` on the `PATH`.
-- Node.js 22 and npm.
-- PostgreSQL 14 or newer (or Docker).
-- The Vara node binary `gear` v2.1.1 or newer, the same runtime as Vara mainnet. Download it from
-  [get.gear.rs](https://get.gear.rs) (for example `gear-v2.1.1-aarch64-apple-darwin.tar.xz`) or use
-  the `ghcr.io/gear-tech/node:v2.1.1` image.
+## Quick start on a local dev node
 
 ### One command
 
@@ -80,73 +112,454 @@ header `Prefer: respond-async`.
 GEAR_BIN=/path/to/gear scripts/e2e-local.sh
 ```
 
-The script builds the program, starts `gear --dev` with a temporary chain, starts a temporary
-Postgres (or uses `DATABASE_URL`), deploys the program with `//Alice` as the admin and funding
-wallet, starts the API, and runs `api/scripts/e2e.ts`. That script checks the whole API (including
-the spec section 10 example, idempotency, 409, list, get and verify), sends 10 events one at a time
-the way NorIA would, and then sends 1000 events at once to measure throughput and cost. Set
-`LOAD_EVENTS=0` to skip the load test. The report is written to
-`e2e-report.json` in the work directory the script prints.
+The script builds the program, starts `gear --dev` with a temporary chain, starts a temporary Postgres
+(needs `initdb` and `pg_ctl` on `PATH`; or set `DATABASE_URL` to use yours), deploys the program with
+`//Alice` as issuer and admin, starts the API, and runs `api/scripts/e2e.ts`. That script checks the
+whole API (the spec section 10 example, idempotency, 409, 400, 401, list, get and verify), sends 10
+events one at a time the way NorIA would, and then sends 1000 events at once to measure throughput and
+cost. `LOAD_EVENTS=0` skips the load test. The report goes to `e2e-report.json` in the work directory
+the script prints. Other options are listed at the top of the script.
 
 ### Step by step
 
+Run from the repository root:
+
 ```sh
-# 1. Build and test the program
+# 1. Build (and test) the program
 cargo test --release --manifest-path program/Cargo.toml --workspace
-# -> program/target/wasm32-gear/release/noria_attest.opt.wasm and noria_attest.idl
+# -> program/target/wasm32-gear/release/noria_attest.opt.wasm
 
-# 2. Start a local Vara node and Postgres
+# 2. Start a local Vara node (leave it running; wait a few seconds for the first blocks)
 gear --dev --tmp --rpc-port 9944 &
-docker compose up -d postgres            # or any Postgres; the API runs migrations on start
 
-# 3. Deploy the program (ISSUER_SEED becomes admin; SPENDER_SEED's account becomes the writer)
-cd api && npm ci
-VARA_RPC_URL=ws://127.0.0.1:9944 ISSUER_SEED=//Alice SPENDER_SEED=//Alice//noria-spender \
-  npm run admin -- deploy
-# -> { "program_id": "0x...", ... }
+# 3. Start Postgres with an "attest" database: either
+docker compose up -d postgres
+#    or, with a local Postgres:   createdb attest   (and adjust DATABASE_URL below)
 
-# 4. Configure and start the API
-cp ../.env.example .env                  # set VARA_PROGRAM_ID, VARA_RPC_URL=ws://127.0.0.1:9944, DATABASE_URL
-set -a; . ./.env; set +a
-npm run dev                              # issues the voucher on first start
+# 4. Install the bridge and deploy the program (//Alice is a dev-only account)
+cd api
+npm ci
+export VARA_NETWORK=local VARA_RPC_URL=ws://127.0.0.1:9944
+export ISSUER_SEED=//Alice SPENDER_SEED=//Alice//noria-spender
+npm run admin -- deploy
+# -> { "program_id": "0x...", "cost_vara": "3.01...", ... }
 
-# 5. Send an event
-curl -s localhost:8080/v1/saveevent -H "Authorization: Bearer $API_TOKENS" \
-  -H 'Content-Type: application/json' -d @../docs/example-event.json
+# 5. Configure and start the API
+export VARA_PROGRAM_ID=0x...        # the program_id printed above
+export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/attest
+export API_TOKENS=local-dev-token-0123456789
+export EMPLOYEE_ID_HASH_SECRET=local-dev-secret-change-me-0123456789
+npm run dev                         # issues the voucher on start, listens on :8080
+
+# 6. In a second shell, from the repository root: send the spec example
+curl -s localhost:8080/v1/saveevent -H 'Authorization: Bearer local-dev-token-0123456789' \
+  -H 'Content-Type: application/json' -d @docs/example-event.json
 ```
 
-`docker compose --profile node up -d` starts Postgres, the API and a local Vara dev node together.
-The program still has to be deployed first (step 3, with `VARA_RPC_URL=ws://127.0.0.1:9944`).
+The answer is `200 finalized` after about 12 seconds, with `payload_hash`
+`355f70c06265d2e33acc413ef03c47c23a942b487ef88de5eca747553ad2180e`. On a local node `explorer_url` is a
+Polkadot.js Apps link to the block.
 
-## Configuration
+`docker compose --profile node up -d` starts Postgres, the API and a local Vara dev node together (the
+API reads `.env`, so `cp .env.example .env` first). The program still has to be deployed before the
+API can start (step 4, with `VARA_RPC_URL=ws://127.0.0.1:9944`).
 
-All settings come from environment variables. Keys and secrets are only read from the environment
-and are never written to disk or logs. `.env.example` has a starting point.
+## Run it on Vara mainnet or testnet
 
-| Variable | Default | Meaning |
+This is the path for a real network. Every command below runs from `api/` unless it says otherwise.
+Testnet works the same way with `VARA_NETWORK=testnet`; its VARA is free from the faucet in
+[Gear IDEA](https://idea.gear-tech.io/).
+
+### What you need
+
+| Input | Example | Goes into |
 |---|---|---|
-| `API_TOKENS` | required | Comma-separated bearer tokens, at least 16 characters each. One per client (NorIA). |
-| `DATABASE_URL` | required | Postgres connection string. Migrations run on start. |
-| `VARA_PROGRAM_ID` | required | The deployed program id (`0x` + 64 hex). |
-| `ISSUER_SEED` | required | Mnemonic or secret URI of the project-funded wallet. Pays for the voucher (voucher mode) or for every message (direct mode). |
-| `SPENDER_SEED` | required in voucher mode | Service account that signs messages and spends the voucher. Needs no VARA of its own. Must be a writer of the program. |
-| `EMPLOYEE_ID_HASH_SECRET` | required | At least 32 characters. Key for `employee_id_hash`. Keep it stable and private. |
-| `VARA_NETWORK` | `local` | `local`, `testnet` or `mainnet`. Picks the default RPC and explorer. |
-| `VARA_RPC_URL` | per network | `ws://127.0.0.1:9944`, `wss://testnet.vara.network`, `wss://rpc.vara.network`. |
-| `EXPLORER_URL_TEMPLATE` | per network | Template for `explorer_url` with `{extrinsic_hash}`, `{block_hash}`, `{block_number}`. Mainnet: `https://vara.subscan.io/extrinsic/{extrinsic_hash}`, testnet: `https://vara-testnet.subscan.io/extrinsic/{extrinsic_hash}`, local: Polkadot.js Apps for the block. `none` gives `null`. |
-| `GAS_PAYMENT_MODE` | `voucher` | `voucher` or `direct`. See [Gas](#gas-voucher-and-funding). |
-| `VOUCHER_TARGET_BALANCE_VARA` | `300` | Balance a new or topped-up voucher gets. |
-| `VOUCHER_MIN_BALANCE_VARA` | `100` | Top up when the voucher drops below this. |
-| `VOUCHER_DURATION_BLOCKS` | `403200` | Voucher lifetime (about 14 days at 3 s blocks). |
-| `VOUCHER_RENEW_BEFORE_BLOCKS` | `28800` | Prolong when fewer blocks than this are left (about 1 day). |
-| `ISSUER_RESERVE_VARA` | `10` | VARA the issuer always keeps (for its own fees). |
-| `SAVE_WAIT_TIMEOUT_MS` | `30000` | How long `POST /v1/saveevent` waits before answering `202`. |
-| `MAX_INFLIGHT` | `64` | Messages in flight at once. |
-| `MAX_ATTEMPTS` | `30` | Attempts per event before it is marked failed. |
-| `RETRY_BASE_MS` / `RETRY_MAX_MS` | `2000` / `300000` | Exponential backoff between attempts (with jitter). |
-| `RATE_LIMIT_WRITES_PER_MINUTE` | `300` | Writes per tenant (`tenant_id`) per minute. |
-| `RATE_LIMIT_READS_PER_MINUTE` | `1200` | Reads per token per minute. |
-| `PORT` / `HOST` | `8080` / `0.0.0.0` | HTTP listener. |
+| RPC endpoint (`wss://`) | `wss://rpc.vara.network` (the mainnet default) or your provider's URL | `VARA_RPC_URL` (leave empty for the default) |
+| Issuer wallet mnemonic | 12 or 24 words, created in step 2 | `ISSUER_SEED`, **secret** |
+| Spender wallet mnemonic | 12 words, created in step 2 | `SPENDER_SEED`, **secret** |
+| VARA for the issuer | 40 VARA for a smoke test, see [Choose a budget](#choose-a-budget) | sent to the issuer address |
+| Bearer token for NorIA | `openssl rand -hex 32` | `API_TOKENS`, **secret** |
+| Employee hash key | `openssl rand -hex 32` | `EMPLOYEE_ID_HASH_SECRET`, **secret** |
+| Postgres database | `postgres://user:pass@db-host:5432/attest` | `DATABASE_URL`, **secret** |
+| A host with HTTPS | reverse proxy or the platform's TLS in front of port 8080 | |
+
+Seeds and secrets live only in environment variables: a `.env` file on the server (ignored by git) or
+the hosting platform's secret store. Never commit them, and never paste them into tickets or chat.
+
+`ISSUER_SEED` and `SPENDER_SEED` take a mnemonic or a secret URI. A wallet that lives in an encrypted
+keystore (for example a `vara-wallet` account, a name plus a passphrase) cannot be used directly:
+export its mnemonic, or create new accounts with `npm run admin -- new-account`.
+
+### Choose a budget
+
+The chain keeps an **existential deposit of 1 VARA** in every account: in the issuer and in the voucher.
+That VARA cannot pay for gas, so the budget settings leave room for it. The bridge never spends the
+issuer below `ISSUER_RESERVE_VARA` (and never below 1.5 VARA), and stops sending when the voucher holds
+less than 1 VARA plus one message (0.5 VARA is budgeted per message).
+
+| | Smoke test (issuer funded with 40 VARA) | Production (about 1000 events a day) |
+|---|---|---|
+| `VOUCHER_TARGET_BALANCE_VARA` | `12` | `300` (default) |
+| `VOUCHER_MIN_BALANCE_VARA` | `4` | `100` (default) |
+| `ISSUER_RESERVE_VARA` | `11` | `10` (default) |
+| Deploy the program (once) | 3.0107 VARA (measured on mainnet) | 3.0107 VARA |
+| Issue the voucher (once) | 0.063 VARA in fees (measured on mainnet); each top-up about the same | same |
+| Stays behind, not spendable | 11 VARA in the issuer, 1 to 1.5 VARA in the voucher | 10 VARA in the issuer, 1 VARA in the voucher |
+| Events covered | **about 100** (24.9 VARA usable at 0.2412 VARA per event on mainnet; a local rehearsal of this profile recorded exactly 100) | 241 to 330 VARA per 1000 events, see [Costs](#costs) |
+| Fund the issuer with | 40 VARA | at least 313 VARA plus the days of traffic you want covered, for example about 10,000 VARA for 30 days |
+
+This smoke profile is the one the mainnet test ran with. The deploy leaves about 37 VARA; the bridge
+issues a 12 VARA voucher, leaving about 24.9 VARA in the issuer. When the voucher drops below 4 VARA it
+is topped back up to 12 from what the issuer holds above its 11 VARA reserve. When neither can pay one
+more message, `/v1/status` shows `exhausted: true` and new events get `503 voucher_exhausted` until you
+send more VARA (see the [runbook](#runbook-vara-running-out)). The 11 VARA reserve is deliberately
+generous; it is not lost, it stays in the issuer.
+
+Rules for other budgets: `VOUCHER_TARGET_BALANCE_VARA` at most the wallet minus the deploy (3.1) minus
+`ISSUER_RESERVE_VARA` minus about 0.1 for fees; `VOUCHER_MIN_BALANCE_VARA` above 1.5 and below the
+target; `ISSUER_RESERVE_VARA` of at least 1.5. A tighter setting spends more of the same 40 VARA: a
+local drill with target `30`, minimum `5` and reserve `2` recorded 135 events before it stopped.
+
+To move from the smoke test to production, send more VARA to the issuer, change the three values above,
+and restart the bridge. The program and the voucher stay the same.
+
+With the default production values and only 40 VARA, the bridge cannot issue the 300 VARA voucher:
+it starts, reports `exhausted: true` with the reason in `last_error`, and answers `503` until the issuer
+is funded or the smoke values are set.
+
+### Step 1: build the program and install the bridge
+
+From the repository root:
+
+```sh
+cargo build --release --manifest-path program/Cargo.toml
+# -> program/target/wasm32-gear/release/noria_attest.opt.wasm
+cd api && npm ci
+```
+
+### Step 2: create the two wallets
+
+```sh
+npm run admin -- new-account     # the issuer
+npm run admin -- new-account     # the spender
+```
+
+Each prints a `mnemonic` and a Vara `address` (starting with `kG`). Store both mnemonics in your secret
+manager right away; they are shown only once. Any Vara or Substrate wallet works too (SubWallet, Talisman,
+the Polkadot.js extension, `subkey generate`); the bridge accepts any mnemonic or secret URI. The same
+account also has a generic Substrate address starting with `5`; both formats name the same account.
+
+Put the secrets in a `.env` file in the repository root (it is in `.gitignore`), starting from the
+example:
+
+```sh
+cp ../.env.example ../.env
+```
+
+Edit `../.env`. Quote the mnemonics, since they contain spaces:
+
+```sh
+VARA_NETWORK=mainnet
+VARA_RPC_URL=                      # empty: wss://rpc.vara.network. Or your provider's wss:// URL.
+ISSUER_SEED="word1 word2 ... word12"
+SPENDER_SEED="word1 word2 ... word12"
+VOUCHER_TARGET_BALANCE_VARA=12     # smoke profile; see "Choose a budget"
+VOUCHER_MIN_BALANCE_VARA=4
+ISSUER_RESERVE_VARA=11
+API_TOKENS=replace-with-the-output-of-openssl-rand-hex-32
+EMPLOYEE_ID_HASH_SECRET=replace-with-another-openssl-rand-hex-32
+DATABASE_URL=postgres://user:pass@db-host:5432/attest
+```
+
+Always put the user name in `DATABASE_URL`. Without one, the Postgres client falls back to `$USER`,
+which service managers such as systemd and launchd may not set.
+
+Load it into the shell for the next steps:
+
+```sh
+set -a; . ../.env; set +a
+```
+
+### Step 3: fund the issuer
+
+Send VARA to the **issuer** address from an exchange or a wallet. Do not fund the spender: it needs
+0 VARA, on mainnet too, because the voucher pays for all of its messages. Then check:
+
+```sh
+npm run admin -- balance
+```
+
+```json
+{
+  "network": "mainnet",
+  "rpc_url": "wss://rpc.vara.network",
+  "runtime": "vara 20101",
+  "current_block": 12345678,
+  "existential_deposit_vara": "1",
+  "accounts": [
+    { "role": "issuer", "address": "kG...", "free_vara": "40" },
+    { "role": "spender", "address": "kG...", "free_vara": "0" }
+  ],
+  "vouchers": []
+}
+```
+
+`vouchers` lists the spender's vouchers for `VARA_PROGRAM_ID` once the program exists and the bridge has
+issued one. `npm run admin -- balance <address>...` checks any addresses without needing a seed.
+
+### Step 4: deploy the program
+
+```sh
+npm run admin -- deploy
+```
+
+```json
+{
+  "program_id": "0x3b76...a73a",
+  "block_hash": "0x85c6...980e",
+  "admin": "kG... (the issuer)",
+  "writers": ["kG... (the spender)"],
+  "network": "mainnet",
+  "cost_vara": "3.0107088532"
+}
+```
+
+The issuer becomes the program admin and the spender its only writer. Keep the output. Put the
+`program_id` into `.env` as `VARA_PROGRAM_ID`, reload it (`set -a; . ../.env; set +a`), and check:
+
+```sh
+npm run admin -- info
+# -> { "admin": "0x<issuer>", "writers": ["0x<spender>"], "total_records": 0 }
+```
+
+Deploy once per network. A second `deploy` creates a second, empty program; the bridge only uses
+the one in `VARA_PROGRAM_ID`. `--wasm <path>` deploys another build, `--writer <address>` (repeatable)
+sets other writers, `--out <file>` also writes the result to a file.
+
+### Step 5: run the bridge
+
+Pick one of the three ways. Each reads the same variables.
+
+**Node directly** (from `api/`, with `.env` loaded):
+
+```sh
+npm run build
+npm start                 # node dist/src/index.js; use a process manager (systemd, pm2) to keep it up
+```
+
+**Docker** (from the repository root; untested so far):
+
+```sh
+docker build -t noria-vara-attest-api api
+set -a; . ./.env; set +a
+docker run -d --name noria-vara-attest --restart unless-stopped -p 8080:8080 \
+  -e PORT -e API_TOKENS -e DATABASE_URL -e VARA_NETWORK -e VARA_RPC_URL -e VARA_PROGRAM_ID \
+  -e GAS_PAYMENT_MODE -e ISSUER_SEED -e SPENDER_SEED -e EMPLOYEE_ID_HASH_SECRET \
+  -e VOUCHER_TARGET_BALANCE_VARA -e VOUCHER_MIN_BALANCE_VARA -e ISSUER_RESERVE_VARA \
+  noria-vara-attest-api
+```
+
+`-e NAME` without a value passes the variable from your shell, so the quoted mnemonics arrive intact
+(`docker run --env-file` would keep the quotes as part of the value). `DATABASE_URL` must be reachable
+from inside the container. The image runs as a non-root user and has a health check on `/health`. The
+admin commands are in the image too: `docker run --rm -e VARA_NETWORK -e VARA_RPC_URL -e ISSUER_SEED
+-e SPENDER_SEED noria-vara-attest-api node dist/scripts/admin.js balance`.
+
+**docker compose** (from the repository root; untested so far): `docker compose up -d --build` runs
+Postgres and the bridge, reading `.env` (compose removes the quotes around values). The compose file
+sets `DATABASE_URL` to its own Postgres. That database uses the password `postgres` and only listens on
+`127.0.0.1`; use a managed database for production.
+
+On start the bridge connects, checks that the program exists and that the spender is a writer, issues
+the voucher (or finds the one it issued before), and listens on port 8080. Its log shows
+`voucher issued` and `listening`.
+
+### Step 6: send a first real event and check it
+
+Use `docs/smoke-event.json`. It is a fake punch with a key NorIA never uses, so it cannot block a real
+time entry later. (The program keeps every key forever, so do not send the spec example
+`docs/example-event.json` to mainnet: it would reserve `noria:hr:time_entry:99102:v1`.)
+
+```sh
+curl -s https://<your-bridge-host>/v1/saveevent \
+  -H "Authorization: Bearer $API_TOKENS" -H 'Content-Type: application/json' \
+  -d @../docs/smoke-event.json
+```
+
+Expect `"status": "finalized"` after 11 to 18 seconds (16 s median on mainnet), `payload_hash`
+`14b00d340e3e6dd98ea940a87efb7696a3ce1cec23ffaedcca9e1244dc2267c5`, and
+`chain.explorer_url` like `https://vara.subscan.io/extrinsic/0x...`. Open the link in a browser: Subscan
+shows the `gearVoucher.call` extrinsic signed by the spender (it can take a minute to be indexed). Then:
+
+```sh
+curl -s https://<your-bridge-host>/v1/events/<event_id>/verify -H "Authorization: Bearer $API_TOKENS"
+# -> "valid": true, all six checks true
+curl -s https://<your-bridge-host>/v1/status -H "Authorization: Bearer $API_TOKENS"
+# -> funding.voucher_balance_vara a little under 12, exhausted: false
+```
+
+To send another smoke event, change `idempotency_key` (for example `...:smoke-test:2:v1`).
+
+### Step 7: hand it to NorIA
+
+Give NorIA the base URL and one token from `API_TOKENS` (spec section 2:
+`NORIA_HR_BLOCKCHAIN_API_URL` and `NORIA_HR_BLOCKCHAIN_API_KEY`), set up [monitoring](#monitoring), and
+read [NorIA integration](#noria-integration).
+
+## Configuration reference
+
+All settings come from environment variables. The bridge never writes them to disk or to its logs.
+`.env.example` has a starting point.
+
+| Variable | Default | Secret | Meaning |
+|---|---|---|---|
+| `API_TOKENS` | required | yes | Comma-separated bearer tokens, at least 16 characters each. One per client (NorIA). Add a new token before removing an old one to rotate. |
+| `DATABASE_URL` | required | yes | Postgres connection string, with an explicit user (`postgres://user:pass@host:5432/db`). Migrations run on start. |
+| `VARA_PROGRAM_ID` | required | no | The deployed program id (`0x` + 64 hex). |
+| `ISSUER_SEED` | required | yes | Mnemonic or secret URI (not a keystore name) of the project-funded wallet. Admin of the program; pays for the voucher (voucher mode) or for every message (direct mode). |
+| `SPENDER_SEED` | required in voucher mode | yes | Mnemonic or secret URI of the service account that signs messages and spends the voucher. Needs 0 VARA. Must be a writer of the program. |
+| `EMPLOYEE_ID_HASH_SECRET` | required | yes | At least 32 characters. Key for `employee_id_hash`. Keep it stable: changing it changes every later hash. |
+| `VARA_NETWORK` | `local` | no | `local`, `testnet` or `mainnet`. Picks the default RPC and explorer. |
+| `VARA_RPC_URL` | per network | no | `ws://127.0.0.1:9944`, `wss://testnet.vara.network`, `wss://rpc.vara.network`. Set it to use your own provider. |
+| `EXPLORER_URL_TEMPLATE` | per network | no | Template for `explorer_url` with `{extrinsic_hash}`, `{block_hash}`, `{block_number}`. Mainnet: `https://vara.subscan.io/extrinsic/{extrinsic_hash}`; testnet: `https://vara-testnet.subscan.io/extrinsic/{extrinsic_hash}`; local: Polkadot.js Apps for the block. `none` gives `null`. |
+| `GAS_PAYMENT_MODE` | `voucher` | no | `voucher` or `direct`. See [How it works](#how-it-works) and the [runbook](#runbook-vara-running-out). |
+| `VOUCHER_TARGET_BALANCE_VARA` | `300` | no | Balance a new or topped-up voucher gets. See [Choose a budget](#choose-a-budget). |
+| `VOUCHER_MIN_BALANCE_VARA` | `100` | no | Top up when the voucher drops below this. Must be lower than the target. |
+| `VOUCHER_DURATION_BLOCKS` | `403200` | no | Voucher lifetime (about 14 days at 3 s blocks). |
+| `VOUCHER_RENEW_BEFORE_BLOCKS` | `28800` | no | Prolong when fewer blocks than this are left (about 1 day). |
+| `ISSUER_RESERVE_VARA` | `10` | no | VARA the issuer always keeps. The bridge keeps at least the existential deposit plus 0.5 VARA (1.5 VARA on Vara) even if this is lower. |
+| `SAVE_WAIT_TIMEOUT_MS` | `30000` | no | How long `POST /v1/saveevent` waits before answering `202`. |
+| `MAX_INFLIGHT` | `64` | no | Messages in flight at once. |
+| `MAX_ATTEMPTS` | `30` | no | Attempts per event before it is marked failed. |
+| `RETRY_BASE_MS` / `RETRY_MAX_MS` | `2000` / `300000` | no | Exponential backoff between attempts (with jitter). |
+| `RATE_LIMIT_WRITES_PER_MINUTE` | `300` | no | Writes per tenant (`tenant_id`) per minute. |
+| `RATE_LIMIT_READS_PER_MINUTE` | `1200` | no | Reads per token per minute. |
+| `PORT` / `HOST` | `8080` / `0.0.0.0` | no | HTTP listener. |
+
+`npm run admin` reads `VARA_NETWORK`, `VARA_RPC_URL`, `ISSUER_SEED`, `SPENDER_SEED` and
+`VARA_PROGRAM_ID`; the other variables only matter to the bridge. Invalid values stop the bridge at
+start with `invalid configuration` and the reason.
+
+## Costs
+
+Every event is one `RecordTimeEvent` message: a transaction fee plus the gas the program uses.
+
+**Measured on Vara mainnet** (2026-12-02, 21 events, from on-chain balance changes): **0.2412 VARA per
+event** on average (0.2403 to 0.2426), program deploy 3.0107 VARA, voucher issue 0.063 VARA in fees.
+That matches the local dev node (0.2408), whose runtime version is the one mainnet runs (spec 20101):
+the fee for one voucher message is 0.1474 VARA on both, gas costs 10^-10 VARA per unit on both
+(`valuePerGas` 100), and the fee multiplier on mainnet was 1.0 (no congestion surcharge).
+
+The program's gas grows a little with the size of its log. That part is measured with gtest
+([below](#gas-per-event-as-the-log-grows)), not yet on mainnet:
+
+| Part | VARA per event |
+|---|---|
+| Transaction fee (the same for every event) | 0.147 |
+| Gas, empty log | 0.094 |
+| Gas, once the log holds 10,000 or more records | about 0.16 to 0.18 |
+| **Total, first days** | **about 0.24 (0.2412 measured on mainnet)** |
+| **Total, from then on** | **about 0.31 to 0.33** |
+
+At about 1000 events a day:
+
+| Period | VARA |
+|---|---|
+| Per day | about 241 at first, about 310 to 330 once the log holds more than 10,000 records (about 10 days in) |
+| Per 30 days | about 7,240 at first, up to about 10,000 |
+| Per year | about **115,000**, plus 3 VARA once to deploy |
+
+- The voucher balance (`VOUCHER_TARGET_BALANCE_VARA`) and the issuer reserve are not spent: they are
+  floats. The voucher's balance returns to the issuer when the voucher expires and the bridge revokes it.
+- The gas limit sent with each message is 2 times the node's estimate (4 and 8 times on retries).
+  Unused gas is refunded, so the limit does not change the cost.
+- The fixed fee is about half of the cost. Recording several events in one message would pay it once;
+  that would need a batch call in the program and is not part of the spec, so it is not built.
+
+## Monitoring
+
+- `GET /health` (no token): `200 {"status":"ok"}` when the database is reachable, `503` otherwise. Use it
+  for the load balancer or container health check.
+- `GET /v1/status` (token): the state to alert on.
+
+| Field | Alert when |
+|---|---|
+| `accepting_events` | `false`: new events are refused with `503`. |
+| `funding.exhausted` | `true`: no VARA left to pay gas. Follow the runbook now. |
+| `funding.low_balance` | `true`: the voucher is below `VOUCHER_MIN_BALANCE_VARA` and the issuer cannot top it up. Fund the issuer soon. |
+| `funding.issuer_balance_vara` | below a few days of use (see [Costs](#costs)). |
+| `funding.last_error` | not `null`: the reason, in words. |
+| `queue.failed` | above `0`: events gave up after `MAX_ATTEMPTS`; see the runbook. |
+| `queue.queued` | keeps growing: events are waiting for retries (funding, RPC trouble). |
+| `best_block`, `finalized_block` | `finalized_block` stops moving: the RPC node or the network has a problem. |
+
+`funding` also shows the issuer and spender addresses, `voucher_id`, `voucher_balance_vara` and
+`voucher_expires_at_block`. From any machine, `npm run admin -- balance <issuer address>` shows the
+balance without any secret, and Subscan shows the issuer's history at
+`https://vara.subscan.io/account/<issuer address>`.
+
+For automated checks, use `/v1/status`, `/v1/events/{id}/verify` or `npm run admin -- balance`, which
+read the chain over RPC. Subscan's web pages are fine for people, but its API now refuses requests
+without an API key (`403`), so scripts that call Subscan need a Subscan API key.
+
+The bridge logs one JSON object per line to stdout. `gas funding low` (level `warn`) is logged on every
+balance check while funding is low or exhausted.
+
+## Runbook: VARA running out
+
+Signs: `/v1/status` shows `funding.low_balance: true` or `funding.exhausted: true`, the logs say
+`gas funding low`, and NorIA gets `503 voucher_exhausted`.
+
+1. Check `GET /v1/status`: `funding.issuer` is the issuer address, `issuer_balance_vara` and
+   `voucher_balance_vara` the balances, `last_error` the reason.
+2. Send VARA to the issuer address (`funding.issuer`). Plan for the [cost per day](#costs) times the
+   days you want covered, plus `VOUCHER_TARGET_BALANCE_VARA` and `ISSUER_RESERVE_VARA`.
+3. Nothing else is needed. The bridge checks again at least once a minute (and at once on the next
+   request or `/v1/status` call), tops up or issues the voucher, and `/v1/status` shows
+   `exhausted: false`. Queued events go out at their next retry, at most `RETRY_MAX_MS` (5 minutes)
+   plus up to 20% jitter later, so about 6 minutes.
+4. NorIA retries its `503`s with the same `idempotency_key`, and each gets its normal answer. A `503`
+   without an `event_id` means nothing was stored. With an `event_id` the event is stored and queued.
+   Events that ran out of retries (about two hours with the defaults) are marked `failed`; posting them
+   again once funding is back revives them.
+5. If the voucher was revoked or expired while the bridge was off, the bridge issues a new one by
+   itself. If the spender was removed as a writer, run `npm run admin -- add-writer <spender address>`
+   with the issuer's seed.
+6. Emergency: set `GAS_PAYMENT_MODE=direct` and restart to pay from the issuer directly. The issuer is
+   the program admin, which may also write.
+
+This was rehearsed on a local node with a 40 VARA issuer and the smoke profile: after 100 events the
+bridge reported `exhausted: true` and answered `503` without storing anything. 10 more VARA sent to the
+issuer were picked up within seconds with no restart, the voucher was topped up, and the queued events
+went out at their next retry.
+
+## NorIA integration
+
+NorIA calls the bridge with `Authorization: Bearer <token>` (spec section 2). For each punch:
+
+1. Build the spec section 3.1 body. `idempotency_key` is `noria:hr:time_entry:{time_entry_id}:v1`.
+   Datetimes in UTC with a `Z` suffix.
+2. `POST /v1/saveevent`. Store `event_id`, `payload_hash`, `status` and `chain` on the `TimeEntry`
+   (`metadata.blockchain`).
+3. Handle the answer:
+
+| HTTP | What NorIA does |
+|---|---|
+| `200` `finalized` or `confirmed` | Done. `confirmed` becomes `finalized` a few blocks later; read it back with `GET /v1/events/{event_id}` if needed. |
+| `202` `pending` | Poll `poll_url` (`GET /v1/events/{event_id}`) until `finalized`. |
+| `400 invalid_payload` | Fix the body (`details` lists each problem). Do not retry unchanged. |
+| `401` | Wrong token. |
+| `409 idempotency_conflict` | This key was already used with a different payload. Do not retry. The original stays the record of truth; a corrected punch needs a new key (for example `...:v2`) and `replaces_time_entry_id`. |
+| `429` | Retry after `Retry-After` seconds. |
+| `502 chain_submission_failed` | Retry later with the same key and body (`retryable: true`). |
+| `503 voucher_exhausted` | Retry later with the same key and body; tell operations. |
+
+Resending the same key with the same body is always safe: it returns the same `event_id`.
+
+4. To show a proof, call `GET /v1/events/{event_id}/verify` (spec section 6.3) and link
+   `chain.explorer_url`.
+5. To check a hash on NorIA's side, recompute `payload_hash` from the exact body NorIA sent, with the
+   algorithm and test vectors in [Hashing](#hashing).
 
 ## API reference
 
@@ -184,19 +597,19 @@ curl -s http://localhost:8080/v1/saveevent \
 {
   "status": "finalized",
   "network": "vara",
-  "event_id": "4f4a0764-4e59-47b6-8064-13085081af28",
+  "event_id": "93662ae6-ea29-4969-89ba-851a48f01918",
   "idempotency_key": "noria:hr:time_entry:99102:v1",
   "payload_hash": "355f70c06265d2e33acc413ef03c47c23a942b487ef88de5eca747553ad2180e",
-  "submitted_at": "2026-12-02T08:16:31.659Z",
-  "confirmed_at": "2026-12-02T08:16:33.014Z",
-  "finalized_at": "2026-12-02T08:16:44.070Z",
+  "submitted_at": "2026-12-02T09:22:44.028Z",
+  "confirmed_at": "2026-12-02T09:22:45.043Z",
+  "finalized_at": "2026-12-02T09:22:57.112Z",
   "chain": {
-    "block_number": 6,
-    "block_hash": "0x5fb3a10a3213c19c79d5d851aa68fa7e06c0471e4787f0fe3ee74058d6a98eba",
-    "extrinsic_hash": "0x471f504b5bc1308e962d5027674f40eb769918eeaf8f51de8866379e521b3608",
-    "message_id": "0x3a7a6df3d8c9d52544669dcdd32d7325bede819db74c2628bc04b01bff4f9099",
-    "program_id": "0x08d5107905fbad76706993ccdc0f80474631c075ae1eff17712f00460af2405a",
-    "explorer_url": "https://polkadot.js.org/apps/?rpc=ws%3A%2F%2F127.0.0.1%3A19944#/explorer/query/0x5fb3a10a3213c19c79d5d851aa68fa7e06c0471e4787f0fe3ee74058d6a98eba"
+    "block_number": 112,
+    "block_hash": "0xdf7f287f7457f625c61b4130b431f296ce3f604ac44391a248d731e8838bb0a7",
+    "extrinsic_hash": "0x051dcd7ed909e0b2ebb04972392cc0f321a8b30c7da882c96a3a74c7dcb7c479",
+    "message_id": "0x85874bce0fc2684fed51ea101345bda96f395d44114066bbf9ff949f707de68a",
+    "program_id": "0x3b7614976a83991eec69c51cf8f549de53a6ac60e295e0c883f29cfbfb4fa73a",
+    "explorer_url": "https://vara.subscan.io/extrinsic/0x051dcd7ed909e0b2ebb04972392cc0f321a8b30c7da882c96a3a74c7dcb7c479"
   },
   "verification": {
     "merkle_root": null,
@@ -205,11 +618,13 @@ curl -s http://localhost:8080/v1/saveevent \
 }
 ```
 
-This is the real answer from the local end-to-end run (so `explorer_url` points at Polkadot.js Apps for
-the local node; on mainnet and testnet it is a Subscan link).
+This is a real answer from a local node run with `VARA_NETWORK=mainnet` (the drill described under
+[Tests](#tests-and-measured-results)), so `explorer_url` has the mainnet Subscan form. With
+`VARA_NETWORK=local` it is a Polkadot.js Apps link to the block.
 
 - `status`: `finalized` once the block is final (finality follows a few blocks behind; about 10
-  seconds on the dev node), `confirmed` if it is in a block that is not final yet, `pending` with HTTP `202` while the bridge is still working.
+  seconds), `confirmed` if it is in a block that is not final yet, `pending` with HTTP `202` while
+  the bridge is still working.
 - `chain.block_number`, `block_hash`, `extrinsic_hash`: where the message went in.
   `message_id` is the Gear message id, `program_id` the program.
 - `verification.merkle_root` and `inclusion_proof` are always `null`. See
@@ -227,6 +642,21 @@ Same key and same payload again: `200` with the same `event_id`. Same key, diffe
   "idempotency_key": "noria:hr:time_entry:99103:v1",
   "payload_hash": "...",
   "poll_url": "/v1/events/1d19a117-3730-459c-a517-ab2c0259da3c"
+}
+```
+
+`409`:
+
+```json
+{
+  "status": "failed",
+  "code": "idempotency_conflict",
+  "message": "this idempotency_key was already used with a different payload",
+  "retryable": false,
+  "event_id": "4f4a0764-4e59-47b6-8064-13085081af28",
+  "idempotency_key": "noria:hr:time_entry:99102:v1",
+  "payload_hash": "355f70c06265d2e33acc413ef03c47c23a942b487ef88de5eca747553ad2180e",
+  "submitted_payload_hash": "..."
 }
 ```
 
@@ -322,9 +752,7 @@ Candidates: `SELECT event_id FROM events WHERE attempts > 1 AND gear_block_heigh
 
 ### GET /v1/status and GET /health
 
-`/health` (no token) answers `200` when the database is reachable. `/v1/status` shows the gas mode,
-the issuer and voucher balances, whether funding is low or exhausted, the queue by status, the
-latest and finalized block, and the number of records in the program. Point monitoring at it.
+See [Monitoring](#monitoring).
 
 ## Hashing
 
@@ -339,7 +767,7 @@ JSON Canonicalization Scheme, [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)
   characters as UTF-8).
 - Numbers in the ECMAScript form (`1`, not `1.0`; `1e+21`). NorIA's fields are integers, so this
   only matters for numbers inside `metadata`.
-- No salt. Datetimes are hashed exactly as sent, and the bridge requires them in UTC with a `Z`.
+- **No salt.** Datetimes are hashed exactly as sent, and the bridge requires them in UTC with a `Z`.
 
 The hash covers the whole body exactly as sent, including `null` fields and extra fields. To check a
 proof, hash the same JSON you sent.
@@ -362,6 +790,7 @@ Test vectors (also in `api/test/canonical.test.ts`):
 | `{"b":2,"a":1}` | `{"a":1,"b":2}` | `43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777` |
 | `{"occurred_at":"2026-12-02T15:04:12.000Z","z":[3,1.5,-0,1e21],"é":"ñ","a":{"y":null,"x":true}}` | `{"a":{"x":true,"y":null},"occurred_at":"2026-12-02T15:04:12.000Z","z":[3,1.5,0,1e+21],"é":"ñ"}` | `144db592974a24bcb6036859dbcbaaa1d236d4451b0e618fdafded35cde2ca58` |
 | Spec section 10 example ([`docs/example-event.json`](docs/example-event.json)) | see below | `355f70c06265d2e33acc413ef03c47c23a942b487ef88de5eca747553ad2180e` |
+| Smoke event ([`docs/smoke-event.json`](docs/smoke-event.json)) | | `14b00d340e3e6dd98ea940a87efb7696a3ce1cec23ffaedcca9e1244dc2267c5` |
 
 Canonical form of the spec section 10 example:
 
@@ -421,11 +850,15 @@ AddWriter(ActorId) / RemoveWriter(ActorId)                      (admin only)
 event TimeEventRecorded { seq, idempotency_key, payload_hash, occurred_at_unix, employee_id_hash, event_type_code }
 ```
 
-- Append only: records are never changed or deleted. Each gets `seq`, a 1-based counter, and the
-  block height and time it was written.
+- Append only: records are never changed or deleted, not even by the admin. Each gets `seq`, a 1-based
+  counter, and the Gear block height and time it was written (`recorded_at_block`, `recorded_at_ms`;
+  on mainnet `recorded_at_block` is not the block number, see
+  [`/verify`](#get-v1eventsevent_idverify)).
 - Same key and same hash: succeeds with `already_recorded: true` and writes nothing.
 - Same key, different hash: fails with `HashMismatch` (the bridge turns this into `409`).
 - Only the admin (the deployer) and registered writers may record. The bridge's sender is a writer.
+  `npm run admin -- add-writer <address>` and `remove-writer <address>` change writers (issuer seed
+  and `VARA_PROGRAM_ID` needed).
 - A key is 1 to 128 bytes. NorIA keys look like `noria:hr:time_entry:{time_entry_id}:v1`, so
   `time_entry_id` is in every `TimeEventRecorded` event and the bridge's index can be checked
   against the chain.
@@ -440,65 +873,6 @@ that fills the log is kept out of the normal run:
 `cargo test --release --test gas_growth -- --ignored --nocapture` (in `program/`, add
 `GAS_GROWTH_MAX=400000` for the long version).
 
-## Gas: voucher and funding
-
-Two accounts, both configured only through the environment:
-
-- **Issuer** (`ISSUER_SEED`): the wallet the project owners fund with VARA. It deploys the program
-  (and is its admin) and pays for everything.
-- **Spender** (`SPENDER_SEED`): a service account with no VARA. It signs the `RecordTimeEvent`
-  messages and is the program's writer.
-
-In the default `voucher` mode the issuer gives the spender a
-[gas voucher](https://wiki.vara.network/docs/api/vouchers) that only works for this program. Each
-message is sent with `api.voucher.call`, so the voucher pays the fee and the gas. The funding manager
-in the bridge:
-
-- finds the existing voucher on start, or issues one with `VOUCHER_TARGET_BALANCE_VARA`;
-- counts what each message may cost, checks balances every 15 seconds and whenever that count gets
-  near `VOUCHER_MIN_BALANCE_VARA`, and tops the voucher up to the target from the issuer;
-- prolongs the voucher before it expires, issues a new one if it is gone, and returns the balance of
-  expired vouchers to the issuer;
-- marks funding as exhausted when the voucher cannot pay for one more message and the issuer cannot
-  top it up. New events then get `503 voucher_exhausted` without an `event_id` and are not stored.
-  A `503 voucher_exhausted` with an `event_id` is for an event that is already stored. Events accepted
-  before funding ran out keep being retried with backoff (for about two hours with the default
-  `MAX_ATTEMPTS` and `RETRY_MAX_MS`). After that they are marked failed, and posting them again once
-  funding is back revives them.
-
-`GAS_PAYMENT_MODE=direct` skips the voucher: the issuer signs and pays for every message itself
-(and must then be a writer; with `npm run admin -- deploy` it is the admin, which may also write).
-Use it if vouchers are unavailable or for debugging. Funding is exhausted when the issuer's balance
-minus `ISSUER_RESERVE_VARA` cannot pay one more message.
-
-Cost per event was measured on a local dev node, which runs the same runtime as Vara mainnet. See
-[Tests and measured results](#tests-and-measured-results). The gas limit sent with each message is
-2 times the node's estimate (4 times and 8 times on retries). Unused gas is refunded, so the limit
-does not change the cost.
-
-## Runbook: VARA running out
-
-Signs: `/v1/status` shows `funding.low_balance: true` or `funding.exhausted: true`, the logs say
-`gas funding low`, and NorIA gets `503 voucher_exhausted`.
-
-1. Check `GET /v1/status`: `funding.issuer` is the issuer address, `issuer_balance_vara` and
-   `voucher_balance_vara` the balances, `last_error` the reason.
-2. Send VARA to the issuer address (`funding.issuer`). Plan for the
-   [cost per 1000 events](#deployment-notes) times the expected volume, plus
-   `VOUCHER_TARGET_BALANCE_VARA` and `ISSUER_RESERVE_VARA`.
-3. Nothing else is needed. The bridge checks again at least once a minute (and at once on the next
-   request or `/v1/status` call), tops up or issues the voucher, and `/v1/status` shows
-   `exhausted: false`. Queued events go out at their next retry, at most `RETRY_MAX_MS` (5 minutes)
-   later.
-4. NorIA retries its `503`s (same `idempotency_key`), and each gets its normal answer.
-5. If the voucher was revoked or expired while the bridge was off, the bridge issues a new one by
-   itself. If the spender was removed as a writer, run `npm run admin -- add-writer <spender address>`
-   with the issuer's seed.
-6. Emergency: set `GAS_PAYMENT_MODE=direct` and restart to pay from the issuer directly
-   (the issuer must be the admin or a writer).
-
-To avoid this, alert on `funding.low_balance` and keep the issuer balance above a few days of use.
-
 ## Reliability
 
 - **One serialized queue per signer.** Every transaction from an account goes through one queue that
@@ -507,13 +881,53 @@ To avoid this, alert on `funding.low_balance` and keep the issuer balance above 
 - **Retries.** Failed attempts (node unreachable, transaction dropped, out of gas, funding) are
   retried with exponential backoff and jitter, up to `MAX_ATTEMPTS`. Because the program is
   idempotent, a retry can never record an event twice or with a different hash.
+- **Gas budget.** The funding manager counts 0.5 VARA for every message in flight. When the rest of
+  the voucher is held by messages that have not reached a block yet, new messages wait for them
+  instead of being sent into a block where they would fail and still pay the fee.
 - **Finality.** A background loop marks events `finalized` once their block is final, and requeues
   any event whose block was replaced by a fork.
 - **Restarts.** Events in flight when the process stops are picked up again on start. Nothing is
   lost: an event is stored in Postgres before anything is sent.
 - **One instance.** Only one bridge process may send for a database (a Postgres advisory lock enforces
   this), because one signer means one nonce sequence. 1000 events a day is far below what one
-  instance handles.
+  instance handles (the load test recorded 46 events per second).
+
+## Security
+
+- **Secrets.** `ISSUER_SEED` controls the funds and the program's admin rights. `SPENDER_SEED` can
+  write records. `EMPLOYEE_ID_HASH_SECRET` protects employee identities on chain. `API_TOKENS` and
+  `DATABASE_URL` guard the API and the index. Keep all of them in the environment or a secret store
+  only. `.env` is in `.gitignore`; only `.env.example`, with placeholders, is in the repository, which
+  is public.
+- **Keep the issuer lean.** Fund it with what the coming days or weeks need rather than a year at
+  once, and alert on its balance.
+- **Only hashes go on chain.** The chain is public and permanent: it holds the payload hash, a keyed
+  employee hash, the event time, an event type code and the idempotency key. Biometric-looking fields
+  are refused with `400`.
+- **Postgres holds personal data** (names, employee numbers, devices) and the original payloads, which
+  are needed to show that a hash matches. Restrict access, encrypt at rest and back it up.
+- **Transport.** Expose the bridge only through HTTPS. Tokens are compared in constant time. Writes
+  are rate limited per tenant and reads per token. Use one token per client and rotate by adding the
+  new token before removing the old one.
+- **Program rights.** The admin can add and remove writers but cannot change or delete records.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Bridge exits with `invalid configuration` | The message names the variable. See [Configuration reference](#configuration-reference). |
+| `program 0x... does not exist on mainnet` | `VARA_PROGRAM_ID` is from another network or mistyped, or `VARA_RPC_URL` points at another chain. |
+| `kG... is not the admin or a writer of program ...` | `SPENDER_SEED` is not the account the program was deployed for. `npm run admin -- add-writer <spender address>` with the issuer's seed, or fix the seed. |
+| `another bridge instance already holds the database lock` | A second bridge uses the same database. Run exactly one. |
+| `exhausted: true` right after start, `last_error` says it cannot fund a new voucher | The issuer holds less than `VOUCHER_TARGET_BALANCE_VARA` plus the reserve. Fund it, or use the [smoke profile](#choose-a-budget). |
+| Deploy fails with `Inability to pay some fees` | The issuer has too little VARA. `npm run admin -- balance`. |
+| `1010: Invalid Transaction: Inability to pay some fees` in the bridge log | The voucher or issuer is empty. Follow the [runbook](#runbook-vara-running-out). |
+| Connection errors to the RPC, or the bridge or `admin` hangs on start | `VARA_RPC_URL` is wrong or the endpoint is down. Try `curl -s -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"system_chain","params":[]}' https://rpc.vara.network` (prints `Vara Network`), or use another provider. |
+| `status` stays `confirmed` for minutes | Finality is stalled on the RPC node; the bridge marks events `finalized` when it resumes. |
+| Subscan says the extrinsic is not found | Indexing lags by up to a minute or two. On a local node, links go to Polkadot.js Apps instead. |
+| `gas estimation failed` on a fresh local node | The dev node needs a couple of blocks first. Wait a few seconds. |
+| Program build fails | Install `wasm-opt` (Binaryen) and let rustup install the `wasm32v1-none` target. |
+| `api/idl/noria_attest.idl is out of date` | The program interface changed. Copy `program/target/wasm32-gear/release/noria_attest.idl` to `api/idl/`. |
 
 ## Tests and measured results
 
@@ -526,36 +940,71 @@ keys are rejected.
 
 ### API
 
-`npm test` in `api/` runs 39 tests: the hashing test vectors (RFC 8785 examples and the spec
-example), body validation (including impossible calendar dates), the rate limiter, token matching and cursors, plus HTTP tests against a
+`npm test` in `api/` runs the hashing test vectors (RFC 8785 examples and the spec example), body
+validation (including impossible calendar dates), the rate limiter, token matching and cursors, the
+configuration (network presets, budget profiles) and account generation, the funding manager against
+a fake chain (existential deposit, top-ups, messages in flight, direct mode), plus HTTP tests against a
 real Postgres with a fake chain: the 200 response shape, an idempotent resend, 409, 202 with
 `poll_url`, 502 then recovery, 503 (before storing and after), an on-chain conflict, 400, 401, 429
-per tenant, list filters (including impossible dates) and paging, get and 404, and `/verify` (valid, tampered chain record, edited
+per tenant, list filters and paging, get and 404, and `/verify` (valid, tampered chain record, edited
 payload). Set `TEST_DATABASE_URL` to run the HTTP tests; without it they are skipped.
 
 ### End to end on a local Vara node
 
-`scripts/e2e-local.sh` with the `gear` v2.1.1 dev node (the runtime version of Vara mainnet), run on
-2026-12-02 on a laptop:
+`scripts/e2e-local.sh` with the `gear` v2.1.1 dev node, run on 2026-12-02 on a laptop on the code in this
+repository:
 
 | Check | Result |
 |---|---|
 | Deploy the program | 3.01 VARA |
-| Spec section 10 example | `200 finalized` after 12.4 s, `payload_hash` `355f70c0...2180e` as computed locally |
+| Spec section 10 example | `200 finalized` after 12.8 s, `payload_hash` `355f70c0...2180e` as computed locally |
 | Same key, same payload | `200`, same `event_id` |
 | Same key, different payload | `409 idempotency_conflict` |
 | Bad datetime / biometric field / no token | `400` / `400` / `401` |
 | Get, list with each filter | found |
 | `/verify` | `valid: true`, all six checks pass |
-| Steady traffic: 10 saves, one at a time, each waiting for finality | 12.0 s per save, 0.2408 VARA per event |
-| Load: 1000 events from 50 parallel clients (`Prefer: respond-async`) | all accepted in 0.43 s (p95 66 ms); all in blocks after 25 s and finalized after 37 s; 40 events per second on chain over 13 blocks; 0 retries, 0 failures; the voucher was topped up 2 times by itself; 0.2723 VARA per event |
+| Steady traffic: 10 saves, one at a time, each waiting for finality | 12.0 s per save, 0.2409 VARA per event |
+| Load: 1000 events from 50 parallel clients (`Prefer: respond-async`) | all accepted in 0.46 s (p95 59 ms); all in blocks after 22 s and finalized after 34 s; 46 events per second on chain over 12 blocks; 0 retries, 0 failures; the voucher was topped up 3 times by itself; 0.2718 VARA per event |
 
-Costs are what the issuer and the voucher lost together. The chain's fee multiplier stayed at 1.0
-throughout, so there was no congestion surcharge. The dev node finalizes a few blocks behind the
-best block, which is most of the 12 seconds a synchronous save takes.
+Costs are what the issuer and the voucher lost together. The chain's fee multiplier stayed at 1.0.
 
-Expected NorIA volume is about 1000 events a day, less than one a minute. The load test sends that
-in under a minute, so throughput is not a concern.
+### Smoke test on Vara mainnet
+
+Run on 2026-12-02 from this repository's code: an issuer funded with 40 VARA, a new spender with 0 VARA,
+the smoke profile from [Choose a budget](#choose-a-budget).
+
+| Check | Result |
+|---|---|
+| Deploy the program | 3.0107 VARA |
+| Issue the voucher (12 VARA) | 0.063 VARA in fees |
+| Spec section 10 example | `200 finalized` in 16.2 s; `payload_hash` `355f70c0...2180e`, the same as an independent recompute |
+| Same key, same payload / different payload | `200` with the same `event_id` / `409 idempotency_conflict` |
+| 20 more events (5 event kinds, 8 event types, 2 tenants, voids, replaced records) | all `200 finalized`, every hash matches a local recompute |
+| Synchronous save time | 11.2 to 17.6 s, median 16.1 s (no `202` with the 30 s default) |
+| Get, list with 7 filters, `/verify`, no token | found, found, `valid: true`, `401` |
+| `kill -9` of the bridge | restarted by its service manager, found and reused the voucher |
+| Cost per event | 0.2412 VARA average (0.2403 to 0.2426) |
+
+### 40 VARA drills on a local Vara node
+
+Following [Run it on Vara mainnet or testnet](#run-it-on-vara-mainnet-or-testnet) step by step, with a
+fresh local node as a stand-in (`VARA_NETWORK=mainnet`, `VARA_RPC_URL=ws://127.0.0.1:9944`): two new
+accounts from `admin new-account`, exactly 40 VARA sent to the issuer, then events until the money
+ran out.
+
+| | Smoke profile (12 / 4 / 11) | Tighter budget (30 / 5 / 2) |
+|---|---|---|
+| Deploy | 3.0107 VARA | 3.0107 VARA |
+| After the voucher was issued | issuer 24.9263 VARA (the same as on mainnet) | issuer 6.93 VARA, voucher 30 |
+| First event | `200 finalized`, Subscan-form `explorer_url`, `/verify` valid | same |
+| Events until the money ran out | **100** finalized | **135** finalized |
+| At the end | issuer 10.95, voucher 1.14 VARA; `exhausted: true`; new events `503` without `event_id` | issuer 1.95, voucher 1.07 VARA; same |
+| 10 VARA sent to the issuer | picked up within seconds, no restart; voucher topped up; queued events resumed | same |
+
+The first drill found two problems that are fixed: the bridge did not count the 1 VARA existential
+deposit that stays in the voucher (it kept accepting events it could not pay for), and a burst after a
+refill could send more messages than the voucher could pay, each failing in its block but still paying
+the fee (20 such failures in that burst; 1 in the whole smoke-profile run after the fix).
 
 ### Gas per event as the log grows
 
@@ -574,53 +1023,47 @@ current one stores them under SHA-256 of the key:
 | 400,000 | | 1.66 B |
 
 One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), so 1.7 B gas is
-0.17 VARA. The load test above ran with up to 1,011 records, which is why it costs a little more per
-event than the steady test that ran first.
+0.17 VARA.
 
-## Deployment notes
+## Repository layout
 
-The bridge is one Docker image (`api/Dockerfile`) plus Postgres. `docker-compose.yml` runs both
-locally. For a hosted setup:
-
-1. **Build** the image from `api/` (`docker build -t noria-vara-attest-api api`). It runs as a
-   non-root user and exposes port 8080 with a health check on `/health`.
-2. **Wallets.** Create two new accounts (for example with `subkey generate` or the Polkadot.js
-   extension): the issuer and the spender. Fund only the issuer. Keep both seeds in the host's
-   secret store and pass them as environment variables. Never commit them.
-3. **Deploy the program** once per network with the issuer seed:
-
-   ```sh
-   docker run --rm -e VARA_NETWORK=mainnet -e ISSUER_SEED -e SPENDER_SEED \
-     -v "$PWD/program/target/wasm32-gear/release:/wasm" noria-vara-attest-api \
-     node dist/scripts/admin.js deploy --wasm /wasm/noria_attest.opt.wasm
-   ```
-
-   Deploying cost about 3 VARA on the dev node. Put the printed `program_id` in `VARA_PROGRAM_ID`.
-4. **Run** the image with the [configuration](#configuration) above. Switch networks with
-   `VARA_NETWORK=testnet` or `mainnet` (and a matching `VARA_PROGRAM_ID`); RPC and Subscan links
-   follow. Testnet VARA is free from the [faucet](https://idea.gear-tech.io/).
-5. **Expose** it only through HTTPS (a reverse proxy or the platform's TLS). Give NorIA one token in
-   `API_TOKENS`; add a second token before removing the old one to rotate it.
-6. **Monitor** `/health` and `/v1/status` (`funding.low_balance`, `queue.failed`).
-
-Estimated cost (from the measurements above; check again on testnet before mainnet):
-
-| Part | VARA per event |
-|---|---|
-| Transaction fee (fixed; the same for every event) | 0.147 |
-| Gas, empty log | 0.094 |
-| Gas, once the log holds 10,000 or more records | about 0.16 to 0.18 |
-| **Total, first days** | **about 0.24 to 0.28** |
-| **Total, from then on** | **about 0.31 to 0.33** |
-
-- About **240 VARA per 1000 events** at first and about **320 VARA per 1000 events** once the log
-  holds more than 10,000 records (about 10 days at 1000 events a day).
-- A year at 1000 events a day: about **115,000 VARA**, plus 3 VARA once to deploy.
-- The voucher balance (`VOUCHER_TARGET_BALANCE_VARA`) is not spent: it is a float that the issuer
-  can take back when the voucher expires.
-- The fixed transaction fee is about half of the cost. Recording several events in one message would
-  pay it once for all of them; that would need a batch call in the program and is not part of the
-  spec, so it is not built.
+```
+.
+├── README.md                  this guide
+├── AGENTS.md                  orientation for coding agents
+├── .env.example               configuration template (placeholders only)
+├── docker-compose.yml         Postgres + bridge (+ local Vara node with --profile node)
+├── docs/
+│   ├── example-event.json     spec section 10 example (hash test vector; local use only)
+│   └── smoke-event.json       first event for a real network
+├── scripts/e2e-local.sh       full local run: build, node, Postgres, deploy, API, checks, load test
+├── program/                   Sails program (Rust)
+│   ├── app/src/lib.rs         the Attest service: RecordTimeEvent, GetRecord, Info, writers
+│   ├── src/lib.rs, build.rs   wasm entry and IDL generation
+│   ├── client/                generated Rust client (used by the tests)
+│   └── tests/                 gtest suites (gtest.rs, gas_growth.rs)
+└── api/                       bridge (TypeScript, Node 22)
+    ├── src/
+    │   ├── index.ts           startup: config, database, chain, funding, dispatcher, HTTP
+    │   ├── app.ts             HTTP routes
+    │   ├── config.ts          environment variables
+    │   ├── networks.ts        local / testnet / mainnet presets (RPC, explorer)
+    │   ├── canonical.ts       RFC 8785, payload_hash, employee_id_hash, event_type_code
+    │   ├── validation.ts      request body rules
+    │   ├── chain.ts           Vara access: messages, vouchers, queries, signer queue
+    │   ├── dispatcher.ts      queue, retries, finality
+    │   ├── funding.ts         voucher issue, top-up, prolong, exhaustion
+    │   ├── db.ts              Postgres index
+    │   └── http-util.ts, log.ts, paths.ts
+    ├── scripts/
+    │   ├── admin.ts           npm run admin: new-account, balance, deploy, info, add-writer, remove-writer
+    │   ├── e2e.ts             end-to-end checks and load test (used by scripts/e2e-local.sh)
+    │   └── migrate.ts         npm run migrate (the bridge also migrates on start)
+    ├── migrations/            SQL
+    ├── idl/noria_attest.idl   program interface used by the bridge
+    ├── test/                  node:test suites
+    └── Dockerfile
+```
 
 ## Choices where the spec is open
 

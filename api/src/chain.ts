@@ -5,7 +5,7 @@ import type { KeyringPair } from '@polkadot/keyring/types';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import type { ISubmittableResult } from '@polkadot/types/types';
 import { u8aToHex } from '@polkadot/util';
-import { cryptoWaitReady } from '@polkadot/util-crypto';
+import { cryptoWaitReady, mnemonicGenerate } from '@polkadot/util-crypto';
 import { SailsProgram } from 'sails-js';
 import { SailsIdlParser } from 'sails-js/parser';
 import { packagePath } from './paths.js';
@@ -71,6 +71,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export function keyringPair(seed: string): KeyringPair {
   const keyring = new Keyring({ type: 'sr25519', ss58Format: VARA_SS58 });
   return keyring.addFromUri(seed);
+}
+
+/** A new sr25519 account: its 12-word mnemonic and its Vara address (SS58 prefix 137). */
+export async function generateAccount(): Promise<{ mnemonic: string; address: string; public_key: string }> {
+  await cryptoWaitReady();
+  const mnemonic = mnemonicGenerate(12);
+  const pair = keyringPair(mnemonic);
+  return { mnemonic, address: pair.address, public_key: u8aToHex(pair.publicKey) };
 }
 
 /** Loads the program IDL that ships with the API (api/idl/noria_attest.idl). */
@@ -339,6 +347,14 @@ export class VaraChain {
       { at(hash: string): Promise<{ toString(): string }> } | undefined;
     if (!query) throw new Error('the runtime has no gear.blockNumber storage');
     return Number((await query.at(blockHash)).toString());
+  }
+
+  /**
+   * The chain's existential deposit (1 VARA on Vara mainnet and testnet). Fees and gas are only paid
+   * from an account, including a voucher, while at least this much stays in it.
+   */
+  existentialDeposit(): bigint {
+    return this.api.consts.balances.existentialDeposit.toBigInt();
   }
 
   async freeBalance(address: string): Promise<bigint> {

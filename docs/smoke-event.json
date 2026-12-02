@@ -1,0 +1,21 @@
+{
+  "idempotency_key": "noria-vara-attest:smoke-test:1:v1",
+  "network": "vara",
+  "event_kind": "time_punch",
+  "occurred_at": "2026-12-02T12:00:00.000Z",
+  "recorded_at": "2026-12-02T12:00:00.000Z",
+  "tenant_id": "smoke-test",
+  "operating_unit_id": null,
+  "employee": {
+    "user_id": 0,
+    "employee_number": null,
+    "display_name": "Smoke test"
+  },
+  "time_entry_id": 0,
+  "event_type": "clock_in",
+  "source": "smoke-test",
+  "device": null,
+  "record_status": "active",
+  "is_void": false,
+  "metadata": {}
+}
