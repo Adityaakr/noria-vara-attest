@@ -172,11 +172,13 @@ function renderStatus(el, status, health, ctx) {
       metric(
         'Estimated events left',
         eventsLeft === null ? '—' : `≈ ${formatNumber(eventsLeft)}`,
-        !s.accepting_events
-          ? 'funding exhausted'
-          : mode === 'voucher'
-            ? `voucher above its ${EXISTENTIAL_DEPOSIT_VARA} VARA deposit plus issuer above its reserve, at ~${VARA_PER_EVENT} VARA per event`
-            : `issuer above its reserve, at ~${VARA_PER_EVENT} VARA per event`,
+        eventsLeft === null
+          ? 'not known: chain data unavailable'
+          : !s.accepting_events
+            ? 'funding exhausted'
+            : mode === 'voucher'
+              ? `voucher above its ${EXISTENTIAL_DEPOSIT_VARA} VARA deposit plus issuer above its reserve, at ~${VARA_PER_EVENT} VARA per event`
+              : `issuer above its reserve, at ~${VARA_PER_EVENT} VARA per event`,
         'm-left',
       ),
       metric(
