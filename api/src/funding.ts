@@ -54,6 +54,8 @@ export class Funding {
   private lastError: string | null = null;
   private checkedAt = 0;
   private refreshing: Promise<void> | null = null;
+  /** Rises when the chain client is replaced; a check started before that no longer writes state. */
+  private generation = 0;
   private readonly messageCost = MIN_MESSAGE_COST;
   /** Balance the chain keeps in every account (voucher and issuer alike); it cannot pay for gas. */
   private readonly existentialDeposit: bigint;
@@ -187,20 +189,34 @@ export class Funding {
     if (Date.now() - this.checkedAt > maxAgeMs) await this.refresh();
   }
 
+  /**
+   * Drops a check that is waiting on a chain client that was replaced: its requests may never be
+   * answered. The next refresh() starts a new check on the current client.
+   */
+  dropInflight(): void {
+    this.generation += 1;
+    this.refreshing = null;
+  }
+
   refresh(): Promise<void> {
     if (!this.refreshing) {
-      this.refreshing = this.doRefresh().finally(() => {
-        this.refreshing = null;
+      const run: Promise<void> = this.doRefresh().finally(() => {
+        if (this.refreshing === run) this.refreshing = null;
       });
+      this.refreshing = run;
     }
     return this.refreshing;
   }
 
   private async doRefresh(): Promise<void> {
     const counted = this.settledSinceCheck;
+    const generation = this.generation;
     try {
-      this.currentBlock = await this.chain.bestNumber();
-      this.issuerBalance = await this.chain.freeBalance(this.issuerQueue.address);
+      const currentBlock = await this.chain.bestNumber();
+      const issuerBalance = await this.chain.freeBalance(this.issuerQueue.address);
+      if (generation !== this.generation) return;
+      this.currentBlock = currentBlock;
+      this.issuerBalance = issuerBalance;
       if (this.mode === 'direct') {
         const spendable = this.spendable();
         this.exhausted = spendable < this.messageCost;
@@ -215,6 +231,7 @@ export class Funding {
       this.checkedAt = Date.now();
       if (this.exhausted || this.lowBalance) log.warn('gas funding low', { ...this.status() });
     } catch (err) {
+      if (generation !== this.generation) return;
       this.lastError = 'funding check failed (the cause is in the bridge log)';
       log.error('funding check failed', { error: errorMessage(err) });
       this.checkedAt = Date.now() - REFRESH_INTERVAL_MS + 3_000; // retry soon

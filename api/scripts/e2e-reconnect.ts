@@ -170,9 +170,9 @@ async function outage(mode: string) {
   ] as const) {
     const row = await waitFor(`event ${name.toUpperCase()} to finalize`, 300_000, async () => {
       const res = await call('GET', `/v1/events/${id}`);
-      assert.notEqual(res.body['status'], 'failed', `event ${name} failed: ${JSON.stringify(res.body)}`);
-      return res.body['status'] === 'finalized' ? res.body : null;
+      return ['finalized', 'failed'].includes(res.body['status']) ? res.body : null;
     });
+    assert.equal(row['status'], 'finalized', `event ${name} did not finalize: ${JSON.stringify(row)}`);
     const verify = await call('GET', `/v1/events/${id}/verify`);
     assert.equal(verify.body['valid'], true, JSON.stringify(verify.body));
     entry[`event_${name}`] = {

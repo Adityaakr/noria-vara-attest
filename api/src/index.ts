@@ -170,6 +170,7 @@ async function main(): Promise<void> {
   chain.onReconnect(() => {
     issuerQueue.abandonStale();
     senderQueue.abandonStale();
+    funding.dropInflight();
   });
   chain.onRecover(() => {
     funding.invalidate();
