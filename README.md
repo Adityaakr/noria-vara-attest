@@ -496,6 +496,7 @@ At about 1000 events a day:
 | `funding.exhausted` | `true`: no VARA left to pay gas. Follow the runbook now. |
 | `funding.low_balance` | `true`: the voucher is below `VOUCHER_MIN_BALANCE_VARA` and the issuer cannot top it up. Fund the issuer soon. |
 | `funding.issuer_balance_vara` | below a few days of use (see [Costs](#costs)). |
+| `chain.connected` | `false`: the Vara node does not answer (see [Reliability](#reliability)). The `funding` values are then the last ones read, and `funding.checked_at` is the time of the last check attempt, not of the last successful read. |
 | `funding.last_error` | not `null`: the reason, in words. |
 | `queue.failed` | above `0`: events gave up after `MAX_ATTEMPTS`; see the runbook. |
 | `queue.queued` | keeps growing: events are waiting for retries (funding, RPC trouble). |
@@ -764,12 +765,12 @@ Candidates: `SELECT event_id FROM events WHERE attempts > 1 AND gear_block_heigh
 
 See [Monitoring](#monitoring).
 
-`/health` (no token) is a liveness check: it answers `200` when the database is reachable and `503`
-otherwise, whatever the state of the Vara node. `/v1/status` shows the gas mode, the Vara connection
-(`chain`: `connected`, `unhealthy_since`, `reconnects`, and a fixed `last_error` text while the node
-does not answer; the cause of a chain error is only in the process log), the issuer and voucher balances, whether funding
-is low or exhausted, the queue by status, the latest and finalized block, and the number of records
-in the program. Point monitoring at it. While the node is unreachable, `funding` holds the last values read and is stale: `chain.connected` is `false` and `funding.last_error` is set. `funding.checked_at` is then the time of the last check attempt, not of the last successful read.
+`/health` does not depend on the Vara node. `/v1/status` shows the gas mode, the Vara connection
+(`chain`: `connected`, `last_ok_at`, `unhealthy_since`, `reconnects`, and a fixed `last_error` text
+while the node does not answer; the cause of a chain error is only in the process log), the issuer
+and voucher balances, whether funding is low or exhausted, the queue by status, the latest and
+finalized block, and the number of records in the program. While the node does not answer, the
+blocks and the record count are left out.
 
 ### Web console and OpenAPI
 
