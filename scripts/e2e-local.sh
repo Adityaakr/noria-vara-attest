@@ -85,6 +85,8 @@ export VARA_NETWORK=local VARA_RPC_URL="$RPC" ISSUER_SEED="//Alice" SPENDER_SEED
 echo "== deploying the program"
 (cd "$ROOT/api" && node --import tsx scripts/admin.ts deploy --wasm "$WASM" --out "$WORK/deploy.json")
 PROGRAM_ID="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).program_id)' "$WORK/deploy.json")"
+(cd "$ROOT/api" && VARA_PROGRAM_ID="$PROGRAM_ID" node --import tsx scripts/admin.ts info)
+(cd "$ROOT/api" && node --import tsx scripts/admin.ts balance)
 
 echo "== starting the API on port $API_PORT"
 export DATABASE_URL API_TOKENS="$API_TOKEN" VARA_PROGRAM_ID="$PROGRAM_ID" \

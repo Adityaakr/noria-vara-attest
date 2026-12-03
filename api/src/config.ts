@@ -1,6 +1,14 @@
 /** Configuration, read only from environment variables. See the README for the full table. */
 
-export type VaraNetwork = 'local' | 'testnet' | 'mainnet';
+import {
+  NETWORK_PRESETS,
+  VARA_NETWORKS,
+  defaultExplorerUrlTemplate,
+  isVaraNetwork,
+  type VaraNetwork,
+} from './networks.js';
+
+export type { VaraNetwork } from './networks.js';
 export type GasPaymentMode = 'voucher' | 'direct';
 
 export interface Config {
@@ -33,27 +41,12 @@ export interface Config {
 /** 1 VARA = 10^12 base units. */
 export const VARA = 10n ** 12n;
 
-const DEFAULT_RPC: Record<VaraNetwork, string> = {
-  local: 'ws://127.0.0.1:9944',
-  testnet: 'wss://testnet.vara.network',
-  mainnet: 'wss://rpc.vara.network',
-};
-
-const DEFAULT_EXPLORER: Record<VaraNetwork, string | null> = {
-  local: null, // filled from the RPC URL (Polkadot.js apps block explorer) in loadConfig
-  testnet: 'https://vara-testnet.subscan.io/extrinsic/{extrinsic_hash}',
-  mainnet: 'https://vara.subscan.io/extrinsic/{extrinsic_hash}',
-};
-
 /**
- * `explorer_url` template: `override` (EXPLORER_URL_TEMPLATE; `none` disables links), else Subscan for
- * testnet and mainnet, else the Polkadot.js Apps block page for the RPC node.
+ * `explorer_url` template: `override` (EXPLORER_URL_TEMPLATE; `none` disables links), else the
+ * network preset (Subscan for testnet and mainnet), else the Polkadot.js Apps block page for the RPC node.
  */
 export function explorerTemplate(network: VaraNetwork, rpcUrl: string, override: string | null): string | null {
-  const template =
-    override ??
-    DEFAULT_EXPLORER[network] ??
-    `https://polkadot.js.org/apps/?rpc=${encodeURIComponent(rpcUrl)}#/explorer/query/{block_hash}`;
+  const template = override ?? defaultExplorerUrlTemplate(network, rpcUrl);
   return template === 'none' ? null : template;
 }
 
@@ -106,11 +99,11 @@ function vara(env: Env, name: string, fallback: string): bigint {
 }
 
 export function loadConfig(env: Env = process.env): Config {
-  const varaNetwork = str(env, 'VARA_NETWORK', 'local') as VaraNetwork;
-  if (!['local', 'testnet', 'mainnet'].includes(varaNetwork)) {
-    throw new ConfigError('VARA_NETWORK must be one of local, testnet, mainnet');
+  const varaNetwork = str(env, 'VARA_NETWORK', 'local');
+  if (!isVaraNetwork(varaNetwork)) {
+    throw new ConfigError(`VARA_NETWORK must be one of ${VARA_NETWORKS.join(', ')}`);
   }
-  const rpcUrl = str(env, 'VARA_RPC_URL', DEFAULT_RPC[varaNetwork]);
+  const rpcUrl = str(env, 'VARA_RPC_URL', NETWORK_PRESETS[varaNetwork].rpcUrl);
 
   const apiTokens = str(env, 'API_TOKENS')
     .split(',')

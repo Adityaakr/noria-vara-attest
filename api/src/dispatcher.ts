@@ -147,13 +147,13 @@ export class Dispatcher implements DispatcherLike {
   }
 
   private async process(row: EventRow): Promise<void> {
+    // The gas budget prepare() counts for this message is released once it is in a block or failed.
+    let budgeted: bigint | null = null;
+    const settle = () => {
+      if (budgeted !== null) this.funding.settle(budgeted);
+      budgeted = null;
+    };
     try {
-      const voucherId = await this.funding.prepare().catch((err) => {
-        if (err instanceof FundingExhaustedError) {
-          throw new RetryableError(ErrorCodes.voucherExhausted, err.message);
-        }
-        throw err;
-      });
       const payload = this.chain.encodeRecordTimeEvent(row.program_id, {
         idempotencyKey: row.idempotency_key,
         payloadHash: row.payload_hash,
@@ -168,6 +168,14 @@ export class Dispatcher implements DispatcherLike {
         .catch((err) => {
           throw new RetryableError(ErrorCodes.chainSubmissionFailed, `gas estimation failed: ${errorMessage(err)}`);
         });
+      const budget = this.funding.messageBudget(gasLimit);
+      const voucherId = await this.funding.prepare(budget).catch((err) => {
+        if (err instanceof FundingExhaustedError) {
+          throw new RetryableError(ErrorCodes.voucherExhausted, err.message);
+        }
+        throw err;
+      });
+      budgeted = budget;
       const tx = this.chain.messageTx(row.program_id, payload, gasLimit, voucherId);
 
       let submitted;
@@ -186,9 +194,11 @@ export class Dispatcher implements DispatcherLike {
         voucherId,
       });
 
-      const inclusion = await submitted.included.catch((err) => {
-        throw new RetryableError(ErrorCodes.chainSubmissionFailed, errorMessage(err));
-      });
+      const inclusion = await submitted.included
+        .catch((err) => {
+          throw new RetryableError(ErrorCodes.chainSubmissionFailed, errorMessage(err));
+        })
+        .finally(settle);
       if (inclusion.dispatchError || !inclusion.messageId) {
         if (inclusion.dispatchError && /voucher|balance|funds/i.test(inclusion.dispatchError)) {
           this.funding.invalidate();
@@ -254,6 +264,8 @@ export class Dispatcher implements DispatcherLike {
       this.signal(row.event_id, 'confirmed');
     } catch (err) {
       await this.handleFailure(row, err);
+    } finally {
+      settle();
     }
   }
 

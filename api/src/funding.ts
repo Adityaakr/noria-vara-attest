@@ -22,11 +22,12 @@ export interface FundingStatus {
 }
 
 /**
- * Budget for one RecordTimeEvent while it is in flight: the transaction fee plus the gas held until
- * the unused part is refunded. A dev node measures about 0.24 VARA actually spent per event; the
- * budget is set higher so that local spend tracking errs on the safe side.
+ * Smallest budget for one RecordTimeEvent while it is in flight. A dev node measures about 0.24 VARA
+ * actually spent per event; the budget is set higher so that local spend tracking errs on the safe side.
  */
-const MESSAGE_COST = VARA / 2n;
+const MIN_MESSAGE_COST = VARA / 2n;
+/** Allowance for the transaction fee (about 0.15 VARA measured), on top of the gas the chain holds. */
+const FEE_ALLOWANCE = VARA / 5n;
 const REFRESH_INTERVAL_MS = 15_000;
 /** Shortest gap between balance checks triggered by local spend tracking. */
 const MIN_REFRESH_GAP_MS = 2_000;
@@ -51,16 +52,27 @@ export class Funding {
   private lastError: string | null = null;
   private checkedAt = 0;
   private refreshing: Promise<void> | null = null;
-  private readonly messageCost = MESSAGE_COST;
-  /** Budget counted for messages prepared since the last on-chain balance check. */
-  private spentSinceCheck = 0n;
+  private readonly messageCost = MIN_MESSAGE_COST;
+  /** Balance the chain keeps in every account (voucher and issuer alike); it cannot pay for gas. */
+  private readonly existentialDeposit: bigint;
+  /** Value the chain holds for each unit of gas limit until the unused part is refunded. */
+  private readonly valuePerGas: bigint;
+  /** Budget of messages handed out by prepare() that are not in a block yet. */
+  private inflightBudget = 0n;
+  /** Budget of messages that reached a block (or failed) since the last on-chain balance check. */
+  private settledSinceCheck = 0n;
+  /** Wakes prepare() calls waiting for in-flight messages to settle. */
+  private settleWaiters: (() => void)[] = [];
 
   constructor(
     private readonly chain: VaraChain,
     private readonly config: Config,
     private readonly issuerQueue: SignerQueue,
     private readonly spender: KeyringPair,
-  ) {}
+  ) {
+    this.existentialDeposit = chain.existentialDeposit();
+    this.valuePerGas = chain.valuePerGas();
+  }
 
   get mode(): 'voucher' | 'direct' {
     return this.config.gasPaymentMode;
@@ -77,27 +89,90 @@ export class Funding {
   }
 
   /**
-   * Called before each submission. Returns the voucher id to use (null in direct mode).
-   * Counts each message against the last known balance, so a burst of messages triggers a check
-   * (and a voucher top-up) before the balance actually runs out, not 15 seconds later.
+   * What the chain holds for a message with this gas limit while it is in flight: the fee plus the
+   * gas limit at the chain's value per gas, and never less than the minimal message budget.
    */
-  async prepare(): Promise<string | null> {
-    const age = Date.now() - this.checkedAt;
-    if (age > REFRESH_INTERVAL_MS || this.exhausted) {
-      await this.refresh();
-    } else if (this.available() < this.config.voucherMinBalance && age > MIN_REFRESH_GAP_MS) {
-      const refreshing = this.refresh();
-      if (this.available() < this.messageCost * 8n) await refreshing;
+  messageBudget(gasLimit: bigint): bigint {
+    const budget = FEE_ALLOWANCE + gasLimit * this.valuePerGas;
+    return budget > this.messageCost ? budget : this.messageCost;
+  }
+
+  /**
+   * Called before each submission with the message's messageBudget(). Returns the voucher id to use
+   * (null in direct mode). Counts each message against the last known balance, so a burst of messages
+   * triggers a check (and a voucher top-up) before the balance actually runs out, not 15 seconds
+   * later. When the rest of the balance is held by messages still in flight, it waits for them
+   * instead of sending a message that would fail in its block and still pay the transaction fee.
+   * With nothing in flight and a balance that still cannot hold the budget after a fresh check, it
+   * throws FundingExhaustedError for this message only.
+   * Every successful call must be paired with one settle() call with the same budget.
+   */
+  async prepare(budget: bigint): Promise<string | null> {
+    let rechecked = false;
+    for (;;) {
+      const age = Date.now() - this.checkedAt;
+      if (age > REFRESH_INTERVAL_MS || this.exhausted) {
+        await this.refresh();
+      } else if (this.available() < this.config.voucherMinBalance && age > MIN_REFRESH_GAP_MS) {
+        const refreshing = this.refresh();
+        if (this.available() < budget * 8n) await refreshing;
+      }
+      if (this.exhausted) throw new FundingExhaustedError(this.lastError ?? 'gas funding exhausted');
+      if (this.available() >= budget) break;
+      if (this.inflightBudget === 0n) {
+        if (!rechecked) {
+          rechecked = true;
+          await this.refresh();
+          continue;
+        }
+        throw new FundingExhaustedError(
+          `usable balance ${formatVara(this.available())} VARA cannot hold this message's ${formatVara(budget)} VARA gas budget`,
+        );
+      }
+      await this.nextSettle();
     }
-    if (this.exhausted) throw new FundingExhaustedError(this.lastError ?? 'gas funding exhausted');
-    this.spentSinceCheck += this.messageCost;
+    this.inflightBudget += budget;
     return this.mode === 'voucher' ? this.voucherId : null;
   }
 
-  /** Balance left for messages: last checked balance minus the budget counted since then. */
+  /** Called once per prepare(), with its budget, when that message is in a block, failed, or was never sent. */
+  settle(budget: bigint): void {
+    this.inflightBudget -= budget;
+    this.settledSinceCheck += budget;
+    const waiters = this.settleWaiters;
+    this.settleWaiters = [];
+    for (const wake of waiters) wake();
+  }
+
+  /** Resolves on the next settle(), or after a second so balance checks keep running. */
+  private nextSettle(): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, 1_000);
+      this.settleWaiters.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  /** Balance left for new messages: last checked usable balance minus the budget counted since then. */
   private available(): bigint {
-    const balance = this.mode === 'voucher' ? (this.voucherBalance ?? 0n) : this.spendable();
-    return balance - this.spentSinceCheck;
+    const balance = this.mode === 'voucher' ? this.voucherUsable() : this.spendable();
+    return balance - this.inflightBudget - this.settledSinceCheck;
+  }
+
+  /** Voucher balance that can pay for messages: the existential deposit always stays behind. */
+  private voucherUsable(): bigint {
+    return (this.voucherBalance ?? 0n) - this.existentialDeposit;
+  }
+
+  /**
+   * What the issuer always keeps: ISSUER_RESERVE_VARA, and never less than the existential deposit
+   * plus one message budget, so the issuer can still pay the fee of its own voucher transactions.
+   */
+  private issuerReserve(): bigint {
+    const floor = this.existentialDeposit + this.messageCost;
+    return this.config.issuerReserve > floor ? this.config.issuerReserve : floor;
   }
 
   /** Forces a refresh on the next prepare() (for example after a fee payment failure). */
@@ -120,21 +195,21 @@ export class Funding {
   }
 
   private async doRefresh(): Promise<void> {
-    const counted = this.spentSinceCheck;
+    const counted = this.settledSinceCheck;
     try {
       this.currentBlock = await this.chain.bestNumber();
       this.issuerBalance = await this.chain.freeBalance(this.issuerQueue.address);
       if (this.mode === 'direct') {
-        const spendable = this.issuerBalance - this.config.issuerReserve;
+        const spendable = this.spendable();
         this.exhausted = spendable < this.messageCost;
         this.lowBalance = spendable < this.config.voucherMinBalance;
         this.lastError = this.exhausted
-          ? `issuer balance ${formatVara(this.issuerBalance)} VARA is below the reserve plus one message`
+          ? `issuer balance ${formatVara(this.issuerBalance)} VARA is below the ${formatVara(this.issuerReserve())} VARA reserve plus one message`
           : null;
       } else {
         await this.refreshVoucher(counted);
       }
-      this.spentSinceCheck -= counted;
+      this.settledSinceCheck -= counted;
       this.checkedAt = Date.now();
       if (this.exhausted || this.lowBalance) log.warn('gas funding low', { ...this.status() });
     } catch (err) {
@@ -145,10 +220,10 @@ export class Funding {
   }
 
   private spendable(): bigint {
-    return (this.issuerBalance ?? 0n) - this.config.issuerReserve;
+    return (this.issuerBalance ?? 0n) - this.issuerReserve();
   }
 
-  /** `counted`: budget of messages sent since the last check, some of which the balance may not show yet. */
+  /** `counted`: budget of messages settled since the last check, some of which the balance may not show yet. */
   private async refreshVoucher(counted: bigint): Promise<void> {
     const now = this.currentBlock ?? (await this.chain.bestNumber());
     if (!this.voucherId) this.voucherId = await this.findVoucher(now);
@@ -167,7 +242,7 @@ export class Funding {
       if (this.spendable() < this.config.voucherTargetBalance) {
         this.markExhausted(
           `issuer balance ${formatVara(this.issuerBalance ?? 0n)} VARA cannot fund a new voucher of ` +
-            `${formatVara(this.config.voucherTargetBalance)} VARA plus the ${formatVara(this.config.issuerReserve)} VARA reserve`,
+            `${formatVara(this.config.voucherTargetBalance)} VARA plus the ${formatVara(this.issuerReserve())} VARA reserve`,
         );
         return;
       }
@@ -180,10 +255,12 @@ export class Funding {
     if (blocksLeft < this.config.voucherRenewBeforeBlocks) {
       await this.prolong(blocksLeft);
     }
-    // Errs on the early side: messages counted since the last check may not be in the balance yet.
-    if (this.voucherBalance - counted < this.config.voucherMinBalance) {
+    // Errs on the early side: settled and in-flight messages may not be in the balance yet.
+    if (this.voucherBalance - counted - this.inflightBudget < this.config.voucherMinBalance) {
       const topUp = this.config.voucherTargetBalance - this.voucherBalance;
-      if (this.spendable() >= topUp) {
+      if (topUp <= 0n) {
+        // Already at the target on chain; in-flight messages have not reached a block yet.
+      } else if (this.spendable() >= topUp) {
         await this.topUp(topUp);
       } else if (this.spendable() > this.messageCost) {
         await this.topUp(this.spendable());
@@ -191,9 +268,10 @@ export class Funding {
     }
 
     this.lowBalance = this.voucherBalance < this.config.voucherMinBalance;
-    if (this.voucherBalance < this.messageCost) {
+    if (this.voucherUsable() < this.messageCost) {
       this.markExhausted(
-        `voucher balance ${formatVara(this.voucherBalance)} VARA is below one message and the issuer ` +
+        `voucher balance ${formatVara(this.voucherBalance)} VARA cannot pay one more message on top of the ` +
+          `${formatVara(this.existentialDeposit)} VARA existential deposit, and the issuer ` +
           `(${formatVara(this.issuerBalance ?? 0n)} VARA) cannot top it up`,
       );
     } else {
