@@ -79,7 +79,9 @@ Use `gear` v2.1.1 or newer: it carries the runtime version mainnet runs.
   README ("Configuration reference"). Seeds are mnemonics or secret URIs.
 - Never commit secrets: `.env` is git-ignored; only `.env.example` with placeholders is tracked. The
   repository is public. Do not put real addresses, tokens, program ids from private deployments,
-  tunnel URLs or mnemonics in code, tests, docs or commit messages. `//Alice` dev keys are fine for
+  tunnel URLs or mnemonics in code, tests, docs or commit messages. The one exception is the public
+  reference deployment's mainnet program id (and its Subscan link) in the README Status paragraph;
+  tokens, URLs with credentials, tunnel URLs and mnemonics stay forbidden there too. `//Alice` dev keys are fine for
   local tests.
 
 ## Deploying to a network

@@ -235,7 +235,14 @@ export const payloadHash = (body: unknown) => createHash('sha256').update(canoni
 /** Follows poll_url until the event is finalized. */
 async function poll(pollUrl: string) {
   for (;;) {
-    const event = await (await fetch(BASE + pollUrl, { headers })).json();
+    const res = await fetch(BASE + pollUrl, { headers });
+    const event = await res.json();
+    if (!res.ok) {
+      // 429 rate_limited or 503 bridge_starting say nothing about the event: wait and ask again
+      if (!event.retryable) throw new Error(`${res.status} ${event.code}: ${event.message}`);
+      await sleep(1000 * Number(res.headers.get('retry-after') ?? 3));
+      continue;
+    }
     if (event.status === 'finalized') return event;
     if (event.status === 'failed') throw new Error(`${event.error.code}: ${event.error.message}`);
     await sleep(3000); // pending or confirmed: finality follows a few blocks behind
@@ -285,7 +292,14 @@ def payload_hash(body) -> str:
 def poll(poll_url):
     """Follows poll_url until the event is finalized."""
     while True:
-        event = requests.get(BASE + poll_url, headers=HEADERS, timeout=30).json()
+        res = requests.get(BASE + poll_url, headers=HEADERS, timeout=30)
+        event = res.json()
+        if not res.ok:
+            # 429 rate_limited or 503 bridge_starting say nothing about the event: wait and ask again
+            if not event.get("retryable"):
+                raise RuntimeError(f'{res.status_code} {event["code"]}: {event["message"]}')
+            time.sleep(float(res.headers.get("Retry-After", 3)))
+            continue
         if event["status"] == "finalized":
             return event
         if event["status"] == "failed":
