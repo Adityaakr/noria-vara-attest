@@ -8,7 +8,14 @@ import { u8aToHex } from '@polkadot/util';
 import { cryptoWaitReady, mnemonicGenerate } from '@polkadot/util-crypto';
 import { SailsProgram } from 'sails-js';
 import { SailsIdlParser } from 'sails-js/parser';
-import { ChainConnection, describeError, withTimeout, type ChainHealth, type ConnectionOptions } from './connection.js';
+import {
+  ChainConnection,
+  ChainUnreachableError,
+  describeError,
+  withTimeout,
+  type ChainHealth,
+  type ConnectionOptions,
+} from './connection.js';
 import { packagePath } from './paths.js';
 
 export type Extrinsic = SubmittableExtrinsic<'promise', ISubmittableResult>;
@@ -85,6 +92,15 @@ export async function generateAccount(): Promise<{ mnemonic: string; address: st
 /** Loads the program IDL that ships with the API (api/idl/noria_attest.idl). */
 export function loadIdl(): string {
   return readFileSync(packagePath('idl/noria_attest.idl'), 'utf8');
+}
+
+export type IdlDoc = ReturnType<SailsIdlParser['parse']>;
+
+/** Parses the program IDL; throws when the file is missing or is not valid IDL. */
+export async function parseIdl(idl = loadIdl()): Promise<IdlDoc> {
+  const parser = new SailsIdlParser();
+  await parser.init();
+  return parser.parse(idl);
 }
 
 function looksLikeFundsError(message: string): boolean {
@@ -273,7 +289,8 @@ export async function locateAnchorBlock(
 
 /**
  * Opens a GearApi on `rpcUrl`, ready within `timeoutMs` or closed again. Without the timeout,
- * `GearApi.create` waits forever while the node is unreachable.
+ * `GearApi.create` waits forever while the node is unreachable. A node that does not answer is
+ * reported as a ChainUnreachableError.
  */
 async function openGearApi(rpcUrl: string, timeoutMs: number): Promise<GearApi> {
   const api = new GearApi({ providerAddress: rpcUrl, noInitWarn: true });
@@ -282,7 +299,7 @@ async function openGearApi(rpcUrl: string, timeoutMs: number): Promise<GearApi> 
     return api;
   } catch (err) {
     await api.disconnect().catch(() => undefined);
-    throw new Error(describeError(err));
+    throw new ChainUnreachableError(describeError(err));
   }
 }
 
@@ -300,7 +317,7 @@ export class VaraChain {
 
   private constructor(
     private readonly connection: ChainConnection<GearApi>,
-    private readonly idlDoc: ReturnType<SailsIdlParser['parse']>,
+    private readonly idlDoc: IdlDoc,
   ) {
     connection.onReconnect(() => {
       // Program interfaces are bound to the old client; cached reads are refetched.
@@ -311,11 +328,9 @@ export class VaraChain {
   }
 
   /** Connects to `rpcUrl`: one attempt, which fails when the node does not answer within the open timeout. */
-  static async connect(rpcUrl: string, idl = loadIdl(), opts: Partial<ConnectionOptions> = {}): Promise<VaraChain> {
+  static async connect(rpcUrl: string, idl?: IdlDoc, opts: Partial<ConnectionOptions> = {}): Promise<VaraChain> {
     await cryptoWaitReady();
-    const parser = new SailsIdlParser();
-    await parser.init();
-    const doc = parser.parse(idl);
+    const doc = idl ?? (await parseIdl());
     const connection = await ChainConnection.create(
       () => openGearApi(rpcUrl, opts.openTimeoutMs ?? 20_000),
       (api) => api.rpc.chain.getFinalizedHead(),

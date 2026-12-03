@@ -58,7 +58,13 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, message: string)
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** Calls `open` until it succeeds, waiting between attempts with capped backoff. */
+/** The chain node could not be reached (DNS failure, refused or closed socket, open timeout). */
+export class ChainUnreachableError extends Error {}
+
+/**
+ * Calls `open` until it succeeds, waiting between attempts with capped backoff. Only a
+ * ChainUnreachableError is retried; any other error goes to the caller.
+ */
 export async function openWithRetry<T>(
   open: () => Promise<T>,
   backoff: Pick<ConnectionOptions, 'backoffMinMs' | 'backoffMaxMs'> = DEFAULT_CONNECTION_OPTIONS,
@@ -68,6 +74,7 @@ export async function openWithRetry<T>(
     try {
       return await open();
     } catch (err) {
+      if (!(err instanceof ChainUnreachableError)) throw err;
       log.warn('chain connection failed; retrying', { error: describeError(err), retry_in_ms: delay });
       await sleep(delay);
       delay = Math.min(backoff.backoffMaxMs, delay * 2);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ChainConnection, openWithRetry, type ConnectionOptions } from '../src/connection.js';
+import { ChainConnection, ChainUnreachableError, openWithRetry, type ConnectionOptions } from '../src/connection.js';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -18,7 +18,7 @@ function network() {
     clients: [] as { id: number; broken: boolean; closed: boolean; disconnect(): Promise<void> }[],
     async open() {
       net.openAttemptsAt.push(Date.now());
-      if (!net.up) throw new Error('getaddrinfo ENOTFOUND rpc.example');
+      if (!net.up) throw new ChainUnreachableError('getaddrinfo ENOTFOUND rpc.example');
       net.opens += 1;
       const client = {
         id: net.opens,
@@ -39,7 +39,7 @@ function network() {
   return net;
 }
 
-const fast: Partial<ConnectionOptions> = {
+const fast: ConnectionOptions = {
   probeIntervalMs: 10,
   probeTimeoutMs: 50,
   reconnectAfterMs: 60,
@@ -174,5 +174,15 @@ describe('ChainConnection', () => {
     assert.equal(conn.api.id, 1);
     await conn.stop();
     assert.equal(conn.api.closed, true);
+  });
+
+  it('openWithRetry does not retry an error that is not an unreachable node', async () => {
+    let attempts = 0;
+    const open = async (): Promise<never> => {
+      attempts += 1;
+      throw new Error('idl/noria_attest.idl: unexpected token');
+    };
+    await assert.rejects(openWithRetry(open, fast), /unexpected token/);
+    assert.equal(attempts, 1);
   });
 });

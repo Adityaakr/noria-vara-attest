@@ -104,6 +104,9 @@ export function loadConfig(env: Env = process.env): Config {
     throw new ConfigError(`VARA_NETWORK must be one of ${VARA_NETWORKS.join(', ')}`);
   }
   const rpcUrl = str(env, 'VARA_RPC_URL', NETWORK_PRESETS[varaNetwork].rpcUrl);
+  if (!URL.canParse(rpcUrl) || !['ws:', 'wss:'].includes(new URL(rpcUrl).protocol)) {
+    throw new ConfigError('VARA_RPC_URL must be a ws:// or wss:// URL');
+  }
 
   const apiTokens = str(env, 'API_TOKENS')
     .split(',')

@@ -763,7 +763,7 @@ otherwise, whatever the state of the Vara node. `/v1/status` shows the gas mode,
 (`chain`: `connected`, `unhealthy_since`, `reconnects`, and a fixed `last_error` text while the node
 does not answer; the cause of a chain error is only in the process log), the issuer and voucher balances, whether funding
 is low or exhausted, the queue by status, the latest and finalized block, and the number of records
-in the program. Point monitoring at it. While the node is unreachable, `funding` is the last value read (see `funding.checked_at`).
+in the program. Point monitoring at it. While the node is unreachable, `funding` holds the last values read and is stale: `chain.connected` is `false` and `funding.last_error` is set. `funding.checked_at` is then the time of the last check attempt, not of the last successful read.
 
 ### Web console and OpenAPI
 
@@ -938,8 +938,13 @@ that fills the log is kept out of the normal run:
   `scripts/e2e-local.sh` checks this by cutting the API's connection through a proxy for 45 s.
 - **Node unreachable at start.** The bridge listens at once and keeps trying to connect, with the
   same backoff. Until the first connection, `/health` answers as usual, `/v1/status` shows
-  `chain.connected: false`, and every other `/v1` route answers `503 bridge_starting`. The admin
-  commands (`npm run admin`) make one attempt and exit with the connection error.
+  `chain.connected: false`, and every other `/v1` route answers `503 bridge_starting`. This also
+  holds for a well-formed `VARA_RPC_URL` that points at the wrong host: the bridge keeps retrying
+  and does not exit. Configuration errors still end the process at start with a non-zero exit code:
+  a `VARA_RPC_URL` that is not a `ws://` or `wss://` URL, a missing or invalid
+  `api/idl/noria_attest.idl`, a `VARA_PROGRAM_ID` that does not exist on the network, or a sender
+  that is not the program's admin or a writer. The admin commands (`npm run admin`) make one attempt
+  and exit with the connection error.
 - **Restarts.** Events in flight when the process stops are picked up again on start. Nothing is
   lost: an event is stored in Postgres before anything is sent.
 - **One instance.** Only one bridge process may send for a database (a Postgres advisory lock enforces

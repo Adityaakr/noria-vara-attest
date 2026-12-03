@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server';
 import pg from 'pg';
 import { createApp, type Verifier } from './app.js';
-import { SignerQueue, VaraChain, accountHex, keyringPair } from './chain.js';
+import { SignerQueue, VaraChain, accountHex, keyringPair, parseIdl } from './chain.js';
 import { ConfigError, loadConfig } from './config.js';
 import { loadConsoleFiles } from './console.js';
 import { CHAIN_UNREACHABLE, openWithRetry, type ChainHealth } from './connection.js';
@@ -16,6 +16,7 @@ const SINGLETON_LOCK = 7342002;
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  const idl = await parseIdl();
   const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 20 });
   pool.on('error', (err) => log.error('idle database connection failed', { error: errorMessage(err) }));
   const applied = await migrate(pool);
@@ -84,7 +85,8 @@ async function main(): Promise<void> {
       const { chain, funding, dispatcher } = bridge;
       const health = chain.health();
       if (!health.connected) {
-        // Chain reads would only fail: report the outage and the last known funding (see checked_at).
+        // Chain reads would only fail: report the outage and the last known funding. Its checked_at is
+        // the time of the last check attempt; last_error and chain.connected mark it as stale.
         return {
           gas_payment_mode: config.gasPaymentMode,
           chain: health,
@@ -106,7 +108,7 @@ async function main(): Promise<void> {
   });
 
   // Listen before the chain is connected: /health and /v1/status answer while the bridge waits for
-  // the Vara node.
+  // the Vara node. Only an unreachable node is waited for; any other startup error exits.
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (addr) =>
     log.info('listening', { host: addr.address, port: addr.port }),
   );
@@ -129,7 +131,7 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
-  const chain = await openWithRetry(() => VaraChain.connect(config.rpcUrl));
+  const chain = await openWithRetry(() => VaraChain.connect(config.rpcUrl, idl));
   log.info('connected to Vara', {
     rpc: config.rpcUrl,
     network: config.varaNetwork,

@@ -156,6 +156,11 @@ async function outage(mode: string) {
     checkedAt >= restoredAt,
     `funding re-read after the outage (checked_at ${after.body['funding']['checked_at']})`,
   );
+  assert.doesNotMatch(
+    String(after.body['funding']['last_error']),
+    /funding check failed/,
+    `the funding re-read after the outage succeeded: ${JSON.stringify(after.body['funding'])}`,
+  );
   log('recovered', { after_s: entry['recovered_after_s'], chain: after.body['chain'] });
 
   // 5. Both events finalize and verify; the program holds exactly two more records.
