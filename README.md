@@ -247,9 +247,9 @@ async function call(path: string, init: RequestInit = {}) {
   }
 }
 
-/** Follows poll_url until the event is finalized. */
-async function poll(pollUrl: string) {
-  for (;;) {
+/** Follows poll_url (`/v1/events/{event_id}`) until the event is finalized, or throws after timeoutMs. */
+export async function poll(pollUrl: string, timeoutMs = 600_000) {
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; ) {
     const { status, body: event, wait } = await call(pollUrl);
     if (status !== 200) {
       // a 429, a 503 or no answer says nothing about the event: wait and ask again
@@ -261,6 +261,7 @@ async function poll(pollUrl: string) {
     if (event.status === 'failed') throw new Error(`${event.error.code}: ${event.error.message}`);
     await sleep(3000); // pending or confirmed: finality follows a few blocks behind
   }
+  throw new Error(`not finalized within ${timeoutMs} ms`);
 }
 
 /** Records one event. Safe to call again with the same body: the same key gives the same event_id. */
@@ -313,9 +314,10 @@ def call(method, path, **kwargs):
         return 0, {"code": "unreachable", "message": str(err), "retryable": True}, 0
 
 
-def poll(poll_url):
-    """Follows poll_url until the event is finalized."""
-    while True:
+def poll(poll_url, timeout=600):
+    """Follows poll_url (/v1/events/{event_id}) until the event is finalized, or raises after timeout s."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         status, event, wait = call("GET", poll_url)
         if status != 200:
             # a 429, a 503 or no answer says nothing about the event: wait and ask again
@@ -328,6 +330,7 @@ def poll(poll_url):
         if event["status"] == "failed":
             raise RuntimeError(f'{event["error"]["code"]}: {event["error"]["message"]}')
         time.sleep(3)  # pending or confirmed: finality follows a few blocks behind
+    raise TimeoutError(f"not finalized within {timeout} s")
 
 
 def save_event(body):
@@ -352,11 +355,20 @@ def verify(event_id):
     return requests.get(f"{BASE}/v1/events/{event_id}/verify", headers=HEADERS, timeout=30).json()
 ```
 
-Use either one like this:
+Use either one like this. `/verify` reads the finalized block, so an event that `save_event` returned
+as `confirmed` can answer `valid: false` for a few blocks; wait for `finalized` before you verify:
 
 ```python
-saved = save_event(body)                   # {"status": "finalized", "event_id": ..., "chain": {...}}
+saved = save_event(body)  # {"status": "finalized" or "confirmed", "event_id": ..., "chain": {...}}
+if saved["status"] != "finalized":
+    saved = poll(f'/v1/events/{saved["event_id"]}')  # raises if not finalized within 10 minutes
 assert verify(saved["event_id"])["valid"]  # the hash on Vara equals the hash of what you sent
+```
+
+```ts
+let saved = await saveEvent(body); // { status: 'finalized' | 'confirmed', event_id, chain, ... }
+if (saved.status !== 'finalized') saved = await poll(`/v1/events/${saved.event_id}`); // throws after 10 minutes
+if (!(await verify(saved.event_id)).valid) throw new Error('not valid on Vara');
 ```
 
 ### Generate a client instead
