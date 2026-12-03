@@ -120,6 +120,12 @@ events one at a time the way NorIA would, and then sends 1000 events at once to 
 cost. `LOAD_EVENTS=0` skips the load test. The report goes to `e2e-report.json` in the work directory
 the script prints. Other options are listed at the top of the script.
 
+The API reaches the node through a small proxy (`api/scripts/rpc-proxy.ts`). After the checks above,
+`api/scripts/e2e-reconnect.ts` uses it to cut the connection twice (refused connections, then a
+silent link) and checks that the bridge recovers without a restart (see
+[Reliability](#reliability)); its report is `reconnect-report.json`. Set `RECONNECT_CHECK=0` to skip
+it.
+
 ### Step by step
 
 Run from the repository root:
@@ -1002,7 +1008,9 @@ keys are rejected.
 `npm test` in `api/` runs the hashing test vectors (RFC 8785 examples and the spec example), body
 validation (including impossible calendar dates), the rate limiter, token matching and cursors, the
 configuration (network presets, budget profiles) and account generation, the funding manager against
-a fake chain (existential deposit, top-ups, messages in flight, direct mode), plus HTTP tests against a
+a fake chain (existential deposit, top-ups, messages in flight, direct mode, the re-read after a
+reconnect), the node connection watchdog with fake clients (rebuild after an outage, backoff, first
+connection), plus HTTP tests against a
 real Postgres with a fake chain: the 200 response shape, an idempotent resend, 409, 202 with
 `poll_url`, 502 then recovery, 503 (before storing and after), an on-chain conflict, 400, 401, 429
 per tenant, list filters and paging, get and 404, and `/verify` (valid, tampered chain record, edited
