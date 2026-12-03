@@ -2,7 +2,8 @@
 # Local end-to-end run on a throwaway Vara dev node:
 #   build the program -> start `gear --dev` -> start a temporary Postgres (unless DATABASE_URL is set)
 #   -> deploy the program (//Alice is the issuer and admin, //Alice//noria-spender the voucher spender)
-#   -> start the API (it issues the voucher itself) -> run api/scripts/e2e.ts (checks + load test).
+#   -> start the API (it issues the voucher itself) -> run api/scripts/e2e.ts (checks + load test)
+#   -> run api/scripts/e2e-reconnect.ts (cuts the API's node connection through a proxy, checks recovery).
 #
 # Requirements: Rust toolchain with cargo-sails' targets, Node 22, `gear` node binary (v2.1.1 or newer,
 # same runtime as Vara mainnet), and Postgres client/server tools (initdb, pg_ctl) when DATABASE_URL is unset.
@@ -11,6 +12,8 @@
 #   STEADY_EVENTS (10), LOAD_EVENTS (1000), LOAD_CONCURRENCY (50), MAX_INFLIGHT (128), E2E_WORK_DIR (temp dir),
 #   CONSOLE_SMOKE=1 to also run the web console browser smoke test (api/scripts/console-smoke.ts; needs Chromium:
 #   `npx playwright-core install chromium` in api/, or CHROME_PATH), SMOKE_SCREENSHOTS (default $E2E_WORK_DIR/console).
+#   PROXY_PORT (RPC_PORT+6) and PROXY_CONTROL_PORT (RPC_PORT+7) for the outage proxy,
+#   RECONNECT_CHECK (1; 0 skips it), OUTAGE_SECONDS (45), OUTAGE_MODES (refuse,blackhole).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +23,8 @@ GEAR_BIN="${GEAR_BIN:-gear}"
 RPC_PORT="${RPC_PORT:-9944}"
 API_PORT="${API_PORT:-8080}"
 PG_PORT="${PG_PORT:-55432}"
+PROXY_PORT="${PROXY_PORT:-$((RPC_PORT + 6))}"
+PROXY_CONTROL_PORT="${PROXY_CONTROL_PORT:-$((RPC_PORT + 7))}"
 API_TOKEN="e2e-local-token-0123456789abcdef"
 PIDS=()
 PG_STARTED=""
@@ -90,14 +95,21 @@ PROGRAM_ID="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process
 (cd "$ROOT/api" && VARA_PROGRAM_ID="$PROGRAM_ID" node --import tsx scripts/admin.ts info)
 (cd "$ROOT/api" && node --import tsx scripts/admin.ts balance)
 
+echo "== starting the outage proxy (API -> 127.0.0.1:$PROXY_PORT -> node :$RPC_PORT)"
+(cd "$ROOT/api" && PROXY_PORT="$PROXY_PORT" TARGET_PORT="$RPC_PORT" CONTROL_PORT="$PROXY_CONTROL_PORT" \
+  exec node --import tsx scripts/rpc-proxy.ts) >"$WORK/proxy.log" 2>&1 &
+PIDS+=("$!")
+wait_for "the outage proxy" 30 curl -sf "http://127.0.0.1:$PROXY_CONTROL_PORT/mode"
+
 echo "== starting the API on port $API_PORT"
 export DATABASE_URL API_TOKENS="$API_TOKEN" VARA_PROGRAM_ID="$PROGRAM_ID" \
   EMPLOYEE_ID_HASH_SECRET="e2e-local-secret-0123456789abcdef" PORT="$API_PORT" HOST=127.0.0.1 \
   GAS_PAYMENT_MODE="${GAS_PAYMENT_MODE:-voucher}" MAX_INFLIGHT="${MAX_INFLIGHT:-128}" \
   RATE_LIMIT_WRITES_PER_MINUTE=100000 RATE_LIMIT_READS_PER_MINUTE=100000
-(cd "$ROOT/api" && exec node --import tsx src/index.ts) >"$WORK/api.log" 2>&1 &
+(cd "$ROOT/api" && VARA_RPC_URL="ws://127.0.0.1:$PROXY_PORT" exec node --import tsx src/index.ts) >"$WORK/api.log" 2>&1 &
 PIDS+=("$!")
-wait_for "the API" 90 curl -sf "http://127.0.0.1:$API_PORT/health"
+# /health answers before the bridge has its Vara connection; the checks need the chain.
+wait_for "the API" 90 sh -c "curl -sf -H 'Authorization: Bearer $API_TOKEN' 'http://127.0.0.1:$API_PORT/v1/status' | grep -q '\"connected\":true'"
 
 echo "== running end-to-end checks"
 (cd "$ROOT/api" && API_URL="http://127.0.0.1:$API_PORT" API_TOKEN="$API_TOKEN" \
@@ -111,4 +123,11 @@ if [ "${CONSOLE_SMOKE:-0}" = "1" ]; then
     tee "$WORK/console-smoke.log"
 fi
 
-echo "== report: $WORK/e2e-report.json (logs: $WORK/api.log, $WORK/gear.log)"
+if [ "${RECONNECT_CHECK:-1}" != "0" ]; then
+  echo "== reconnect check (outages of ${OUTAGE_SECONDS:-45}s: ${OUTAGE_MODES:-refuse,blackhole})"
+  (cd "$ROOT/api" && API_URL="http://127.0.0.1:$API_PORT" API_TOKEN="$API_TOKEN" \
+    PROXY_CONTROL_URL="http://127.0.0.1:$PROXY_CONTROL_PORT" E2E_REPORT="$WORK/reconnect-report.json" \
+    node --import tsx scripts/e2e-reconnect.ts) | tee "$WORK/reconnect.log"
+fi
+
+echo "== report: $WORK/e2e-report.json, $WORK/reconnect-report.json (logs: $WORK/api.log, $WORK/gear.log, $WORK/proxy.log)"

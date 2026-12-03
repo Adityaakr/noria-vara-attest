@@ -147,6 +147,19 @@ describe('OpenAPI document', () => {
         'voucher_exhausted',
         makeApp({ funding: { canAccept: () => false } }).request('/v1/saveevent', post(spec)),
       ],
+      ...operations
+        .filter((o) => o.path.startsWith('/v1/') && o.path !== '/v1/status')
+        .map(
+          (o) =>
+            [
+              o.op.operationId,
+              503,
+              'bridge_starting',
+              makeApp({ ready: () => false }).request(pathOf(o.op.operationId), {
+                ...(o.method === 'POST' ? post(spec) : { headers: auth }),
+              }),
+            ] as [string, number, string, Promise<Response>],
+        ),
       ['listEvents', 400, 'invalid_request', app.request('/v1/events?status=bogus', { headers: auth })],
       ['getEvent', 404, 'not_found', app.request(pathOf('getEvent'), { headers: auth })],
       ['verifyEvent', 404, 'not_found', app.request(pathOf('verifyEvent'), { headers: auth })],

@@ -120,6 +120,12 @@ events one at a time the way NorIA would, and then sends 1000 events at once to 
 cost. `LOAD_EVENTS=0` skips the load test. The report goes to `e2e-report.json` in the work directory
 the script prints. Other options are listed at the top of the script.
 
+The API reaches the node through a small proxy (`api/scripts/rpc-proxy.ts`). After the checks above,
+`api/scripts/e2e-reconnect.ts` uses it to cut the connection twice (refused connections, then a
+silent link) and checks that the bridge recovers without a restart (see
+[Reliability](#reliability)); its report is `reconnect-report.json`. Set `RECONNECT_CHECK=0` to skip
+it.
+
 ### Step by step
 
 Run from the repository root:
@@ -490,6 +496,7 @@ At about 1000 events a day:
 | `funding.exhausted` | `true`: no VARA left to pay gas. Follow the runbook now. |
 | `funding.low_balance` | `true`: the voucher is below `VOUCHER_MIN_BALANCE_VARA` and the issuer cannot top it up. Fund the issuer soon. |
 | `funding.issuer_balance_vara` | below a few days of use (see [Costs](#costs)). |
+| `chain.connected` | `false`: the Vara node does not answer (see [Reliability](#reliability)). The `funding` values are then the last ones read, and `funding.checked_at` is the time of the last check attempt, not of the last successful read. |
 | `funding.last_error` | not `null`: the reason, in words. |
 | `queue.failed` | above `0`: events gave up after `MAX_ATTEMPTS`; see the runbook. |
 | `queue.queued` | keeps growing: events are waiting for retries (funding, RPC trouble). |
@@ -580,6 +587,7 @@ Every `/v1` route needs `Authorization: Bearer <token>`. Errors share one shape:
 | 409 | `idempotency_conflict` | The key was already used with a different payload (`payload_hash` is the stored one, `submitted_payload_hash` yours). |
 | 429 | `rate_limited` | Too many requests; see `Retry-After`. |
 | 502 | `chain_submission_failed` | The chain write has not worked yet. The bridge keeps retrying; posting again is safe. `retryable: false` only if the program refused the event. |
+| 503 | `bridge_starting` | The bridge has just started and has no connection to the Vara node yet. Nothing was stored. Retry. |
 | 503 | `voucher_exhausted` | No VARA left to pay gas. Alert operations (see the runbook). Without an `event_id` nothing was stored. With one, the event is stored: it is queued and retried, or, if it already ran out of retries, it is revived on the next post once funding is back. Posting again is safe. |
 
 ### POST /v1/saveevent
@@ -757,6 +765,14 @@ Candidates: `SELECT event_id FROM events WHERE attempts > 1 AND gear_block_heigh
 
 See [Monitoring](#monitoring).
 
+`/health` does not depend on the Vara node. `/v1/status` shows the gas mode, the Vara connection
+(`chain`: `connected`, `last_ok_at`, `unhealthy_since`, `reconnects`, and a fixed `last_error` text
+while the node does not answer; the cause of a chain error is only in the process log), the issuer
+and voucher balances, whether funding is low or exhausted, the queue by status, the latest and
+finalized block, and the number of records in the program. While the node does not answer, the
+blocks and the record count are left out; before the first connection (see
+[Reliability](#reliability)), the funding values are left out too.
+
 ### Web console and OpenAPI
 
 The bridge serves a web console at `/` on the same origin as the API, so its URL is all a reader needs.
@@ -919,6 +935,24 @@ that fills the log is kept out of the normal run:
   it is retried later as `voucher_exhausted`.
 - **Finality.** A background loop marks events `finalized` once their block is final, and requeues
   any event whose block was replaced by a fork.
+- **Lost node connection.** The bridge probes the Vara node every 5 s. If the node does not answer
+  for 30 s (a network or DNS outage, a node restart), the bridge opens a new connection, retrying
+  with backoff up to once a minute, for as long as the outage lasts. No process restart or supervisor
+  is needed for this. (The polkadot provider's own reconnect can stall for good after failed
+  attempts on Node's WebSocket.) While the node is down, `/v1/status` shows `chain.connected: false`,
+  queued events wait without using up attempts, and new events are accepted and queued. Once the node answers again,
+  funding is re-read and the queue resumes. Transactions that were waiting on the old connection are
+  retried, and the program's idempotency keeps them from being recorded twice.
+  `scripts/e2e-local.sh` checks this by cutting the API's connection through a proxy for 45 s.
+- **Node unreachable at start.** The bridge listens at once and keeps trying to connect, with the
+  same backoff. Until the first connection, `/health` answers as usual, `/v1/status` shows
+  `chain.connected: false`, and every other `/v1` route answers `503 bridge_starting`. This also
+  holds for a well-formed `VARA_RPC_URL` that points at the wrong host: the bridge keeps retrying
+  and does not exit. Configuration errors still end the process at start with a non-zero exit code:
+  a `VARA_RPC_URL` that is not a `ws://` or `wss://` URL, a missing or invalid
+  `api/idl/noria_attest.idl`, a `VARA_PROGRAM_ID` that does not exist on the network, or a sender
+  that is not the program's admin or a writer. The admin commands (`npm run admin`) make one attempt
+  and exit with the connection error.
 - **Restarts.** Events in flight when the process stops are picked up again on start. Nothing is
   lost: an event is stored in Postgres before anything is sent.
 - **One instance.** Only one bridge process may send for a database (a Postgres advisory lock enforces
@@ -955,7 +989,7 @@ that fills the log is kept out of the normal run:
 | `exhausted: true` right after start, `last_error` says it cannot fund a new voucher | The issuer holds less than `VOUCHER_TARGET_BALANCE_VARA` plus the reserve. Fund it, or use the [smoke profile](#choose-a-budget). |
 | Deploy fails with `Inability to pay some fees` | The issuer has too little VARA. `npm run admin -- balance`. |
 | `1010: Invalid Transaction: Inability to pay some fees` in the bridge log | The voucher or issuer is empty. Follow the [runbook](#runbook-vara-running-out). |
-| Connection errors to the RPC, or the bridge or `admin` hangs on start | `VARA_RPC_URL` is wrong or the endpoint is down. Try `curl -s -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"system_chain","params":[]}' https://rpc.vara.network` (prints `Vara Network`), or use another provider. |
+| Connection errors to the RPC from `admin`, or the bridge answers `503 bridge_starting` and `/v1/status` shows `chain.connected: false` | `VARA_RPC_URL` is wrong or the endpoint is down (see [Reliability](#reliability)). Try `curl -s -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"system_chain","params":[]}' https://rpc.vara.network` (prints `Vara Network`), or use another provider. |
 | `status` stays `confirmed` for minutes | Finality is stalled on the RPC node; the bridge marks events `finalized` when it resumes. |
 | Subscan says the extrinsic is not found | Indexing lags by up to a minute or two. On a local node, links go to Polkadot.js Apps instead. |
 | `gas estimation failed` on a fresh local node | The dev node needs a couple of blocks first. Wait a few seconds. |
@@ -976,7 +1010,9 @@ keys are rejected.
 `npm test` in `api/` runs the hashing test vectors (RFC 8785 examples and the spec example), body
 validation (including impossible calendar dates), the rate limiter, token matching and cursors, the
 configuration (network presets, budget profiles) and account generation, the funding manager against
-a fake chain (existential deposit, top-ups, messages in flight, direct mode), plus HTTP tests against a
+a fake chain (existential deposit, top-ups, messages in flight, direct mode, the re-read after a
+reconnect), the node connection watchdog with fake clients (rebuild after an outage, backoff, first
+connection), plus HTTP tests against a
 real Postgres with a fake chain: the 200 response shape, an idempotent resend, 409, 202 with
 `poll_url`, 502 then recovery, 503 (before storing and after), an on-chain conflict, 400, 401, 429
 per tenant, list filters and paging, get and 404, and `/verify` (valid, tampered chain record, edited
@@ -1089,6 +1125,7 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
     │   ├── canonical.ts       RFC 8785, payload_hash, employee_id_hash, event_type_code
     │   ├── validation.ts      request body rules
     │   ├── chain.ts           Vara access: messages, vouchers, queries, signer queue
+    │   ├── connection.ts      node connection watchdog: probe, rebuild with backoff
     │   ├── dispatcher.ts      queue, retries, finality
     │   ├── funding.ts         voucher issue, top-up, prolong, exhaustion
     │   ├── db.ts              Postgres index
@@ -1096,6 +1133,8 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
     ├── scripts/
     │   ├── admin.ts           npm run admin: new-account, balance, deploy, info, add-writer, remove-writer
     │   ├── e2e.ts             end-to-end checks and load test (used by scripts/e2e-local.sh)
+    │   ├── e2e-reconnect.ts   node outage and recovery check (used by scripts/e2e-local.sh)
+    │   ├── rpc-proxy.ts       proxy in front of the node that e2e-reconnect.ts uses to cut the connection
     │   ├── console-smoke.ts   browser smoke test of the web console (CONSOLE_SMOKE=1 in e2e-local.sh)
     │   └── migrate.ts         npm run migrate (the bridge also migrates on start)
     ├── migrations/            SQL

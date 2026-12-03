@@ -3,7 +3,7 @@ import { before, describe, it } from 'node:test';
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 import type { KeyringPair } from '@polkadot/keyring/types';
 import { accountHex, keyringPair, type SignerQueue, type VaraChain } from '../src/chain.js';
-import { VARA, loadConfig, parseVara } from '../src/config.js';
+import { VARA, loadConfig, parseVara, type Config } from '../src/config.js';
 import { Funding, FundingExhaustedError } from '../src/funding.js';
 
 const VOUCHER_ID = `0x${'cd'.repeat(32)}`;
@@ -191,5 +191,86 @@ describe('Funding', () => {
     const ok = setup({ issuer: '2.1', env });
     await ok.funding.refresh();
     assert.equal(ok.funding.status().exhausted, false);
+  });
+});
+
+const ISSUER = 'issuer-address';
+
+/** A chain whose reads can be made to hang, like requests on a socket that went silent. */
+function fakeChain() {
+  const chain = {
+    block: 100,
+    balance: 50n * VARA,
+    /** Set to make the next reads wait; calling it fails them, as a request timeout does. */
+    hang: null as null | Promise<never>,
+    failHanging: () => {},
+    existentialDeposit: () => VARA,
+    valuePerGas: () => 100n,
+    cut() {
+      chain.hang = new Promise<never>((_, reject) => {
+        chain.failHanging = () => reject(new Error('No response received from RPC endpoint in 60s'));
+      });
+    },
+    async bestNumber() {
+      if (chain.hang) await chain.hang;
+      return chain.block;
+    },
+    async freeBalance() {
+      if (chain.hang) await chain.hang;
+      return chain.balance;
+    },
+  };
+  return chain;
+}
+
+function directFunding(chain: ReturnType<typeof fakeChain>): Funding {
+  const config = { gasPaymentMode: 'direct', issuerReserve: VARA, voucherMinBalance: 5n * VARA } as Config;
+  return new Funding(
+    chain as unknown as VaraChain,
+    config,
+    { address: ISSUER } as unknown as SignerQueue,
+    { address: ISSUER } as KeyringPair,
+  );
+}
+
+describe('Funding after a reconnect', () => {
+  it('re-reads on the new client after a reconnect instead of joining a check that hangs on the old one', async () => {
+    const chain = fakeChain();
+    const funding = directFunding(chain);
+    await funding.refresh();
+    assert.equal(funding.status().issuer_balance_vara, '50');
+
+    chain.cut();
+    const hanging = funding.refresh();
+
+    // The connection is rebuilt: reads answer again, with a new balance and block.
+    chain.hang = null;
+    chain.balance = 42n * VARA;
+    chain.block = 200;
+    funding.dropInflight();
+    await funding.refresh();
+    assert.equal(funding.status().issuer_balance_vara, '42');
+    assert.equal(funding.status().current_block, 200);
+    assert.equal(funding.status().last_error, null);
+    const checkedAt = funding.status().checked_at;
+
+    // The old request times out later: it must not mark the fresh data as failed.
+    chain.failHanging();
+    await hanging;
+    assert.equal(funding.status().last_error, null);
+    assert.equal(funding.status().checked_at, checkedAt);
+    assert.equal(funding.status().issuer_balance_vara, '42');
+  });
+
+  it('reports a failed check when the client was not replaced', async () => {
+    const chain = fakeChain();
+    const funding = directFunding(chain);
+    await funding.refresh();
+    chain.cut();
+    const hanging = funding.refresh();
+    chain.failHanging();
+    await hanging;
+    assert.match(String(funding.status().last_error), /funding check failed/);
+    assert.equal(funding.status().issuer_balance_vara, '50');
   });
 });
