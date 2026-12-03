@@ -8,7 +8,6 @@ export type OpenApiOptions = Pick<Config, 'varaNetwork' | 'programId'>;
 
 const SUBSCAN: Record<string, string> = {
   mainnet: 'https://vara.subscan.io',
-  testnet: 'https://vara-testnet.subscan.io',
 };
 
 /** Link to the program's account page on Subscan, or null when the network has no Subscan (local). */
@@ -715,7 +714,7 @@ export function openApiDocument(opts: OpenApiOptions) {
           properties: {
             status: { type: 'string', enum: ['pending', 'confirmed', 'finalized', 'failed'] },
             network: { const: 'vara' },
-            vara_network: { type: 'string', enum: ['local', 'testnet', 'mainnet'] },
+            vara_network: { type: 'string', enum: ['local', 'mainnet'] },
             event_id: { type: 'string', format: 'uuid' },
             idempotency_key: { type: 'string' },
             payload_hash: plainHex32,

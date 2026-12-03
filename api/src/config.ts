@@ -43,7 +43,7 @@ export const VARA = 10n ** 12n;
 
 /**
  * `explorer_url` template: `override` (EXPLORER_URL_TEMPLATE; `none` disables links), else the
- * network preset (Subscan for testnet and mainnet), else the Polkadot.js Apps block page for the RPC node.
+ * network preset (Subscan for mainnet), else the Polkadot.js Apps block page for the RPC node.
  */
 export function explorerTemplate(network: VaraNetwork, rpcUrl: string, override: string | null): string | null {
   const template = override ?? defaultExplorerUrlTemplate(network, rpcUrl);

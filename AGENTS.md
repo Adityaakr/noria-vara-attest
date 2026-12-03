@@ -10,7 +10,12 @@ An HTTP bridge that anchors NorIA ERP time events on Vara. NorIA posts an event 
 JSON), stores it in Postgres, and sends `RecordTimeEvent` to a Sails program on Vara. The spender
 account signs; a gas voucher funded by the issuer account pays. Reads: `GET /v1/events`,
 `GET /v1/events/{id}`, `GET /v1/events/{id}/verify` (re-reads the record from program state),
-`GET /v1/status`, `GET /health`.
+`GET /v1/status` (funding, queue and `chain.connected`). Without a token: `GET /health` (liveness
+only: process and Postgres, not the Vara node), `GET /openapi.json` (OpenAPI 3.1, the contract for
+clients) and the web console at `/`. Two networks: Vara mainnet and a local `gear --dev` node.
+
+To integrate a client system, follow "Integrate in 15 minutes" in the README: it has the response
+handling table and example curl, TypeScript and Python clients with the `payload_hash` computation.
 
 ## Layout
 
@@ -18,12 +23,18 @@ account signs; a gas voucher funded by the issuer account pays. Reads: `GET /v1/
   `program/tests/`. The build writes `program/target/wasm32-gear/release/noria_attest.opt.wasm` and
   `noria_attest.idl`.
 - `api/`: TypeScript bridge (Node 22, ESM). `src/index.ts` wires everything; `app.ts` routes;
-  `config.ts` env vars; `networks.ts` network presets; `canonical.ts` hashing; `validation.ts` body
-  rules; `chain.ts` Vara access and the per-signer nonce queue; `dispatcher.ts` queue, retries,
-  finality; `funding.ts` voucher issue/top-up/prolong and exhaustion; `db.ts` Postgres.
+  `openapi.ts` the document served at `/openapi.json` (a test checks it against the routes, so update
+  both together); `console.ts` serves the web console from `api/web/` (plain HTML, CSS and JavaScript,
+  no build step); `config.ts` env vars; `networks.ts` the `local` and `mainnet` presets;
+  `canonical.ts` hashing; `validation.ts` body rules; `chain.ts` Vara access and the per-signer nonce
+  queue; `connection.ts` the node connection watchdog (probe, reconnect with backoff);
+  `dispatcher.ts` queue, retries, finality; `funding.ts` voucher issue/top-up/prolong and exhaustion;
+  `db.ts` Postgres.
 - `api/scripts/admin.ts`: `npm run admin -- new-account | balance | deploy | info | add-writer | remove-writer`.
 - `api/idl/noria_attest.idl`: copy of the program IDL that the bridge loads. Must match the build.
-- `scripts/e2e-local.sh`: full local run (build, `gear --dev`, temp Postgres, deploy, API, `api/scripts/e2e.ts`).
+- `scripts/e2e-local.sh`: full local run (build, `gear --dev`, temp Postgres, deploy, API,
+  `api/scripts/e2e.ts`, then `api/scripts/e2e-reconnect.ts`, which cuts the node connection through
+  `api/scripts/rpc-proxy.ts`; `CONSOLE_SMOKE=1` adds `api/scripts/console-smoke.ts`).
 - `docs/example-event.json` (spec example, local only), `docs/smoke-event.json` (first real-network event).
 
 ## Build, test, run
@@ -52,7 +63,11 @@ Use `gear` v2.1.1 or newer: it carries the runtime version mainnet runs.
   on-chain behaviour or storage layout needs a new deployment; existing records stay in the old program.
 - **`employee_id_hash`** is HMAC keyed by `EMPLOYEE_ID_HASH_SECRET` per tenant (see `canonical.ts`);
   only hashes and codes go on chain; biometric-looking fields are rejected.
-- **One bridge instance per database** (Postgres advisory lock): one signer, one nonce sequence.
+- **One bridge instance per database** (Postgres advisory lock): one signer, one nonce sequence. A
+  second process exits at start, so never add replicas or a deploy health check that keeps the old
+  instance running until the new one answers.
+- **`/health` stays liveness only.** Chain state belongs on `/v1/status`; a node outage must not make
+  `/health` fail, because the bridge recovers its Vara connection by itself.
 - **Every successful `Funding.prepare(budget)` is paired with exactly one `settle(budget)` of the same
   amount** (the dispatcher does it). The budget is `messageBudget(gasLimit)`: what the chain holds for
   the message (fee allowance plus gas limit times value per gas, at least 0.5 VARA). The chain keeps a 1 VARA existential deposit in the voucher and the issuer; funding code must
@@ -64,27 +79,35 @@ Use `gear` v2.1.1 or newer: it carries the runtime version mainnet runs.
   README ("Configuration reference"). Seeds are mnemonics or secret URIs.
 - Never commit secrets: `.env` is git-ignored; only `.env.example` with placeholders is tracked. The
   repository is public. Do not put real addresses, tokens, program ids from private deployments,
-  tunnel URLs or mnemonics in code, tests, docs or commit messages. `//Alice` dev keys are fine for
+  tunnel URLs or mnemonics in code, tests, docs or commit messages. The one exception is the public
+  reference deployment's mainnet program id (and its Subscan link) in the README Status paragraph;
+  tokens, URLs with credentials, tunnel URLs and mnemonics stay forbidden there too. `//Alice` dev keys are fine for
   local tests.
 
 ## Deploying to a network
 
-`VARA_NETWORK=mainnet` (or `testnet`), optional `VARA_RPC_URL`, `ISSUER_SEED`, `SPENDER_SEED`, then
+`VARA_NETWORK=mainnet`, optional `VARA_RPC_URL`, `ISSUER_SEED`, `SPENDER_SEED`, then
 `npm run admin -- balance`, `npm run admin -- deploy`, set `VARA_PROGRAM_ID`, start the bridge.
-Step by step, with budgets, is in the README ("Run it on Vara mainnet or testnet"). Do not send
-transactions to testnet or mainnet unless the task explicitly asks for it; use a local `gear --dev`
-node as a stand-in (`VARA_NETWORK=mainnet VARA_RPC_URL=ws://127.0.0.1:9944` exercises the mainnet
-preset against it).
+Step by step is in the README ("Run it on Vara mainnet"); budgets are under "Size the voucher", API
+tokens and the wallet (fund, top up, withdraw) under "Operations". Do not send transactions to
+mainnet unless the task explicitly asks for it; use a local `gear --dev` node as a stand-in
+(`VARA_NETWORK=mainnet VARA_RPC_URL=ws://127.0.0.1:9944` exercises the mainnet preset against it).
+
+The reference deployment runs on Railway and redeploys on every push to `main` (root directory `api`,
+built from `api/Dockerfile`, Railway Postgres, one replica, no health check path; README "Railway").
+A merge to `main` is therefore a production deploy against mainnet. Do not change that deployment or
+its variables unless the task asks for it.
 
 ## Pitfalls
 
 - A local dev node needs a couple of blocks before gas estimation works; `e2e-local.sh` waits for block 2.
-- The dev node runs the `vara-testnet` flavour of the same runtime version; fees, gas price and the
-  1 VARA existential deposit match mainnet, but Gear's block height equals the block number only
-  locally. On mainnet the program's `recorded_at_block` is lower than the real block number (README,
+- The dev node runs the runtime version mainnet runs (spec 20101); fees, gas price and the 1 VARA
+  existential deposit match mainnet, but Gear's block height equals the block number only locally.
+  On mainnet the program's `recorded_at_block` is lower than the real block number (README,
   `GET /v1/events/{event_id}/verify`); do not assume they are equal in new code or tests.
 - With the default budget (`VOUCHER_TARGET_BALANCE_VARA=300`) a small wallet cannot issue a voucher and
-  the bridge answers `503`; small wallets need the smoke profile from the README.
+  the bridge answers `503`; small wallets need the small-budget profile from the README ("Size the
+  voucher").
 - `docker run --env-file` keeps quotes in values; quoted mnemonics break. Pass `-e NAME` from the shell.
 - `DATABASE_URL` without a user falls back to `$USER`, which service managers may not set.
 - Subscan's API needs an API key now; check chain state over RPC (`/verify`, `admin balance`) instead.

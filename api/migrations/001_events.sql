@@ -5,7 +5,7 @@ CREATE TABLE events (
   idempotency_key   TEXT NOT NULL UNIQUE,
   tenant_id         TEXT NOT NULL,
   network           TEXT NOT NULL,                    -- always "vara" (request field)
-  vara_network      TEXT NOT NULL,                    -- local | testnet | mainnet
+  vara_network      TEXT NOT NULL,                    -- local | mainnet (VARA_NETWORK)
   event_kind        TEXT NOT NULL,
   event_type        TEXT NOT NULL,
   event_type_code   INTEGER NOT NULL,
