@@ -496,8 +496,9 @@ At about 1000 events a day:
 | `best_block`, `finalized_block` | `finalized_block` stops moving: the RPC node or the network has a problem. |
 
 `funding` also shows the issuer and spender addresses, `voucher_id`, `voucher_balance_vara`,
-`voucher_expires_at_block` and `issuer_reserve_vara` (what the issuer always keeps). From any machine, `npm run admin -- balance <issuer address>` shows the
-balance without any secret, and Subscan shows the issuer's history at
+`voucher_expires_at_block` and `issuer_reserve_vara` (what the issuer always keeps). From any machine,
+`npm run admin -- balance <issuer address>` shows the balance without any secret, and Subscan shows
+the issuer's history at
 `https://vara.subscan.io/account/<issuer address>`.
 
 For automated checks, use `/v1/status`, `/v1/events/{id}/verify` or `npm run admin -- balance`, which
@@ -1069,7 +1070,8 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
 ├── docker-compose.yml         Postgres + bridge (+ local Vara node with --profile node)
 ├── docs/
 │   ├── example-event.json     spec section 10 example (hash test vector; local use only)
-│   └── smoke-event.json       first event for a real network
+│   ├── smoke-event.json       first event for a real network
+│   └── console/               screenshots of the web console
 ├── scripts/e2e-local.sh       full local run: build, node, Postgres, deploy, API, checks, load test
 ├── program/                   Sails program (Rust)
 │   ├── app/src/lib.rs         the Attest service: RecordTimeEvent, GetRecord, Info, writers
@@ -1080,6 +1082,8 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
     ├── src/
     │   ├── index.ts           startup: config, database, chain, funding, dispatcher, HTTP
     │   ├── app.ts             HTTP routes
+    │   ├── openapi.ts         the OpenAPI document served at /openapi.json
+    │   ├── console.ts         serves the web console (web/) at /
     │   ├── config.ts          environment variables
     │   ├── networks.ts        local / testnet / mainnet presets (RPC, explorer)
     │   ├── canonical.ts       RFC 8785, payload_hash, employee_id_hash, event_type_code
@@ -1092,9 +1096,11 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
     ├── scripts/
     │   ├── admin.ts           npm run admin: new-account, balance, deploy, info, add-writer, remove-writer
     │   ├── e2e.ts             end-to-end checks and load test (used by scripts/e2e-local.sh)
+    │   ├── console-smoke.ts   browser smoke test of the web console (CONSOLE_SMOKE=1 in e2e-local.sh)
     │   └── migrate.ts         npm run migrate (the bridge also migrates on start)
     ├── migrations/            SQL
     ├── idl/noria_attest.idl   program interface used by the bridge
+    ├── web/                   web console: plain HTML, CSS and JavaScript, no build step
     ├── test/                  node:test suites
     └── Dockerfile
 ```
