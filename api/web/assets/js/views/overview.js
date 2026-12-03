@@ -3,6 +3,8 @@ import { externalLink, formatNumber, h, hashView, mount, notice, spinner } from 
 
 /** Measured cost of one event once the program log is large (README, "Deployment notes"). */
 const VARA_PER_EVENT = 0.33;
+/** The chain keeps this much in the voucher and in the issuer account; it cannot pay for messages. */
+const EXISTENTIAL_DEPOSIT_VARA = 1;
 const BLOCK_SECONDS = 3;
 
 function node(x, y, w, hgt, title, sub, cls = '') {
@@ -117,8 +119,10 @@ function renderStatus(el, status, health, ctx) {
   const chainUp = !s.status_error && s.finalized_block !== undefined;
   const voucher = toNumber(f.voucher_balance_vara);
   const issuer = toNumber(f.issuer_balance_vara);
-  const available = (s.gas_payment_mode === 'voucher' ? (voucher ?? 0) : 0) + (issuer ?? 0);
-  const eventsLeft = issuer === null && voucher === null ? null : Math.floor(available / VARA_PER_EVENT);
+  const spendable = (balance) => Math.max(0, (balance ?? 0) - EXISTENTIAL_DEPOSIT_VARA);
+  const available = (s.gas_payment_mode === 'voucher' ? spendable(voucher) : 0) + spendable(issuer);
+  const eventsLeft =
+    issuer === null && voucher === null ? null : s.accepting_events ? Math.floor(available / VARA_PER_EVENT) : 0;
   const q = s.queue ?? {};
   const pending = (q.queued ?? 0) + (q.submitting ?? 0);
   const expiresIn = f.voucher_expires_at_block && f.current_block ? f.voucher_expires_at_block - f.current_block : null;
@@ -161,7 +165,9 @@ function renderStatus(el, status, health, ctx) {
       metric(
         'Estimated events left',
         eventsLeft === null ? '—' : `≈ ${formatNumber(eventsLeft)}`,
-        `at ~${VARA_PER_EVENT} VARA per event (measured)`,
+        s.accepting_events
+          ? `at ~${VARA_PER_EVENT} VARA per event, after the ${EXISTENTIAL_DEPOSIT_VARA} VARA each account keeps`
+          : 'funding exhausted',
         'm-left',
       ),
       metric(

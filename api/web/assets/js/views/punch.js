@@ -210,15 +210,15 @@ export function renderPunch(main, _args, ctx) {
     }
     if (sent) updatePreview();
     const body = currentBody();
-    const submit = form.querySelector('#punch-submit');
-    submit.disabled = true;
+    mount(preview, jsonView(body));
+    previewTitle.textContent = 'Request body sent';
+    for (const el of form.elements) el.disabled = true;
     mount(progress, h('div', { class: 'card' }, timeline(null, null)));
     progress.scrollIntoView({ behavior: 'smooth', block: 'start' });
     const ex = await call('POST', '/v1/saveevent', { body, headers: { Prefer: 'respond-async' } });
     // The next punch gets a new key, whatever happened to this one.
     sent = true;
-    previewTitle.textContent = 'Request body sent';
-    submit.disabled = false;
+    for (const el of form.elements) el.disabled = false;
     if (stale()) return;
     if (!ex.ok) {
       mount(
