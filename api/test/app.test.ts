@@ -107,9 +107,9 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     return createApp({
       config: {
         apiTokens: [TOKEN],
-        varaNetwork: 'testnet',
+        varaNetwork: 'mainnet',
         programId: PROGRAM_ID,
-        explorerUrlTemplate: 'https://vara-testnet.subscan.io/extrinsic/{extrinsic_hash}',
+        explorerUrlTemplate: 'https://vara.subscan.io/extrinsic/{extrinsic_hash}',
         employeeIdHashSecret: SECRET,
         saveWaitTimeoutMs: 50,
         rateLimitWritesPerMinute: overrides.writes ?? 10_000,
@@ -159,10 +159,7 @@ describe('HTTP API', { skip: DB_URL ? false : 'TEST_DATABASE_URL not set' }, () 
     assert.match(body['event_id'], /^[0-9a-f-]{36}$/);
     assert.match(body['chain']['extrinsic_hash'], /^0x[0-9a-f]{64}$/);
     assert.equal(body['chain']['program_id'], PROGRAM_ID);
-    assert.equal(
-      body['chain']['explorer_url'],
-      `https://vara-testnet.subscan.io/extrinsic/${body['chain']['extrinsic_hash']}`,
-    );
+    assert.equal(body['chain']['explorer_url'], `https://vara.subscan.io/extrinsic/${body['chain']['extrinsic_hash']}`);
     assert.deepEqual(body['verification'], { merkle_root: null, inclusion_proof: null });
   });
 

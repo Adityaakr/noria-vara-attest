@@ -19,10 +19,8 @@ describe('network presets', () => {
     assert.equal(config.explorerUrlTemplate, 'https://vara.subscan.io/extrinsic/{extrinsic_hash}');
   });
 
-  it('testnet uses the testnet RPC and the testnet Subscan', () => {
-    const config = loadConfig({ ...BASE, VARA_NETWORK: 'testnet' });
-    assert.equal(config.rpcUrl, 'wss://testnet.vara.network');
-    assert.equal(config.explorerUrlTemplate, 'https://vara-testnet.subscan.io/extrinsic/{extrinsic_hash}');
+  it('only local and mainnet are accepted', () => {
+    assert.throws(() => loadConfig({ ...BASE, VARA_NETWORK: 'testnet' }), /VARA_NETWORK must be one of local, mainnet/);
   });
 
   it('VARA_RPC_URL overrides the RPC but keeps the network explorer', () => {

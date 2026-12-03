@@ -461,7 +461,7 @@ export class VaraChain {
   }
 
   /**
-   * The chain's existential deposit (1 VARA on Vara mainnet and testnet). Fees and gas are only paid
+   * The chain's existential deposit (1 VARA on Vara mainnet and on the local dev node). Fees and gas are only paid
    * from an account, including a voucher, while at least this much stays in it.
    */
   existentialDeposit(): bigint {

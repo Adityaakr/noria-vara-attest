@@ -1,8 +1,8 @@
 /** Network presets shared by the API and the admin script. */
 
-export type VaraNetwork = 'local' | 'testnet' | 'mainnet';
+export type VaraNetwork = 'local' | 'mainnet';
 
-export const VARA_NETWORKS: readonly VaraNetwork[] = ['local', 'testnet', 'mainnet'];
+export const VARA_NETWORKS: readonly VaraNetwork[] = ['local', 'mainnet'];
 
 export interface NetworkPreset {
   /** Default RPC endpoint; VARA_RPC_URL overrides it. */
@@ -13,10 +13,6 @@ export interface NetworkPreset {
 
 export const NETWORK_PRESETS: Record<VaraNetwork, NetworkPreset> = {
   local: { rpcUrl: 'ws://127.0.0.1:9944', explorerUrlTemplate: null },
-  testnet: {
-    rpcUrl: 'wss://testnet.vara.network',
-    explorerUrlTemplate: 'https://vara-testnet.subscan.io/extrinsic/{extrinsic_hash}',
-  },
   mainnet: {
     rpcUrl: 'wss://rpc.vara.network',
     explorerUrlTemplate: 'https://vara.subscan.io/extrinsic/{extrinsic_hash}',

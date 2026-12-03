@@ -258,7 +258,6 @@ describe('OpenAPI document', () => {
       program_id: PROGRAM_ID,
       program_explorer_url: `https://vara.subscan.io/account/${PROGRAM_ID}`,
     });
-    assert.equal(programExplorerUrl('testnet', PROGRAM_ID), `https://vara-testnet.subscan.io/account/${PROGRAM_ID}`);
     assert.equal(programExplorerUrl('local', PROGRAM_ID), null);
   });
 });
