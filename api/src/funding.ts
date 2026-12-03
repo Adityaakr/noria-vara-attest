@@ -11,6 +11,8 @@ export interface FundingStatus {
   issuer: string;
   spender: string;
   issuer_balance_vara: string | null;
+  /** What the issuer always keeps (see issuerReserve()); only the balance above it pays for events. */
+  issuer_reserve_vara: string;
   voucher_id: string | null;
   voucher_balance_vara: string | null;
   voucher_expires_at_block: number | null;
@@ -381,6 +383,7 @@ export class Funding {
       issuer: this.issuerQueue.address,
       spender: this.spender.address,
       issuer_balance_vara: this.issuerBalance === null ? null : formatVara(this.issuerBalance),
+      issuer_reserve_vara: formatVara(this.issuerReserve()),
       voucher_id: this.mode === 'voucher' ? this.voucherId : null,
       voucher_balance_vara:
         this.mode === 'voucher' && this.voucherBalance !== null ? formatVara(this.voucherBalance) : null,

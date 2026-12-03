@@ -495,8 +495,8 @@ At about 1000 events a day:
 | `queue.queued` | keeps growing: events are waiting for retries (funding, RPC trouble). |
 | `best_block`, `finalized_block` | `finalized_block` stops moving: the RPC node or the network has a problem. |
 
-`funding` also shows the issuer and spender addresses, `voucher_id`, `voucher_balance_vara` and
-`voucher_expires_at_block`. From any machine, `npm run admin -- balance <issuer address>` shows the
+`funding` also shows the issuer and spender addresses, `voucher_id`, `voucher_balance_vara`,
+`voucher_expires_at_block` and `issuer_reserve_vara` (what the issuer always keeps). From any machine, `npm run admin -- balance <issuer address>` shows the
 balance without any secret, and Subscan shows the issuer's history at
 `https://vara.subscan.io/account/<issuer address>`.
 

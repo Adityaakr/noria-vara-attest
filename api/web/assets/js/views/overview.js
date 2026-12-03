@@ -3,7 +3,7 @@ import { externalLink, formatNumber, h, hashView, mount, notice, spinner } from 
 
 /** Measured cost of one event once the program log is large (README, "Deployment notes"). */
 const VARA_PER_EVENT = 0.33;
-/** The chain keeps this much in the voucher and in the issuer account; it cannot pay for messages. */
+/** The chain keeps this much in the voucher; it cannot pay for messages. */
 const EXISTENTIAL_DEPOSIT_VARA = 1;
 const BLOCK_SECONDS = 3;
 
@@ -119,10 +119,15 @@ function renderStatus(el, status, health, ctx) {
   const chainUp = !s.status_error && s.finalized_block !== undefined;
   const voucher = toNumber(f.voucher_balance_vara);
   const issuer = toNumber(f.issuer_balance_vara);
-  const spendable = (balance) => Math.max(0, (balance ?? 0) - EXISTENTIAL_DEPOSIT_VARA);
-  const available = (s.gas_payment_mode === 'voucher' ? spendable(voucher) : 0) + spendable(issuer);
+  const reserve = toNumber(f.issuer_reserve_vara);
+  const mode = s.gas_payment_mode;
+  const voucherUsable = mode === 'voucher' ? Math.max(0, (voucher ?? 0) - EXISTENTIAL_DEPOSIT_VARA) : 0;
   const eventsLeft =
-    issuer === null && voucher === null ? null : s.accepting_events ? Math.floor(available / VARA_PER_EVENT) : 0;
+    !mode || issuer === null || reserve === null
+      ? null
+      : s.accepting_events
+        ? Math.floor((voucherUsable + Math.max(0, issuer - reserve)) / VARA_PER_EVENT)
+        : 0;
   const q = s.queue ?? {};
   const pending = (q.queued ?? 0) + (q.submitting ?? 0);
   const expiresIn = f.voucher_expires_at_block && f.current_block ? f.voucher_expires_at_block - f.current_block : null;
@@ -152,22 +157,26 @@ function renderStatus(el, status, health, ctx) {
         'm-accepting',
       ),
       metric(
-        s.gas_payment_mode === 'voucher' ? 'Voucher balance' : 'Gas mode',
-        s.gas_payment_mode === 'voucher' ? `${voucher ?? '—'} VARA` : 'direct',
-        s.gas_payment_mode !== 'voucher'
-          ? 'issuer pays directly'
-          : expiresIn !== null
-            ? `expires in ${formatNumber(expiresIn)} blocks (~${Math.max(0, Math.round((expiresIn * BLOCK_SECONDS) / 86400))} days)`
-            : 'expiry not known yet',
+        mode === 'voucher' ? 'Voucher balance' : 'Gas mode',
+        mode === 'voucher' ? `${voucher ?? '—'} VARA` : mode ? 'direct' : '—',
+        !mode
+          ? 'not known: chain data unavailable'
+          : mode !== 'voucher'
+            ? 'issuer pays directly'
+            : expiresIn !== null
+              ? `expires in ${formatNumber(expiresIn)} blocks (~${Math.max(0, Math.round((expiresIn * BLOCK_SECONDS) / 86400))} days)`
+              : 'expiry not known yet',
         'm-voucher',
       ),
       metric('Issuer balance', issuer === null ? '—' : `${issuer} VARA`, 'project-funded wallet', 'm-issuer'),
       metric(
         'Estimated events left',
         eventsLeft === null ? '—' : `≈ ${formatNumber(eventsLeft)}`,
-        s.accepting_events
-          ? `at ~${VARA_PER_EVENT} VARA per event, after the ${EXISTENTIAL_DEPOSIT_VARA} VARA each account keeps`
-          : 'funding exhausted',
+        !s.accepting_events
+          ? 'funding exhausted'
+          : mode === 'voucher'
+            ? `voucher above its ${EXISTENTIAL_DEPOSIT_VARA} VARA deposit plus issuer above its reserve, at ~${VARA_PER_EVENT} VARA per event`
+            : `issuer above its reserve, at ~${VARA_PER_EVENT} VARA per event`,
         'm-left',
       ),
       metric(

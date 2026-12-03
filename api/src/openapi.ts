@@ -469,6 +469,7 @@ export function openApiDocument(opts: OpenApiOptions) {
                   issuer: 'kGkLEU3e3XXkJp2WK4eNpVmSab5xUNL9QtmLPh8QfCL2EgotW',
                   spender: 'kGh9rk6BFzcLZ7dBQ5JHyw8c8E4d5YxXhJk1z2iKqbo5HVfAJ',
                   issuer_balance_vara: '2400.5',
+                  issuer_reserve_vara: '10',
                   voucher_id: '0x6c9a3b2e1f0d4c5b6a7980e1f2d3c4b5a69788e9f0a1b2c3d4e5f6a7b8c9d0e1',
                   voucher_balance_vara: '287.3',
                   voucher_expires_at_block: 412345,
@@ -797,6 +798,10 @@ export function openApiDocument(opts: OpenApiOptions) {
                 issuer: { type: 'string' },
                 spender: { type: 'string' },
                 issuer_balance_vara: { type: ['string', 'null'] },
+                issuer_reserve_vara: {
+                  type: 'string',
+                  description: 'VARA the issuer always keeps; only its balance above this pays for events.',
+                },
                 voucher_id: { type: ['string', 'null'] },
                 voucher_balance_vara: { type: ['string', 'null'] },
                 voucher_expires_at_block: { type: ['integer', 'null'] },
