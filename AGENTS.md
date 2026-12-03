@@ -15,7 +15,7 @@ only: process and Postgres, not the Vara node), `GET /openapi.json` (OpenAPI 3.1
 clients) and the web console at `/`. Two networks: Vara mainnet and a local `gear --dev` node.
 
 To integrate a client system, follow "Integrate in 15 minutes" in the README: it has the response
-handling table and tested curl, TypeScript and Python clients with the `payload_hash` computation.
+handling table and example curl, TypeScript and Python clients with the `payload_hash` computation.
 
 ## Layout
 

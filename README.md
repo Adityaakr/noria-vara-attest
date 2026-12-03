@@ -208,7 +208,8 @@ and compares it with the stored payload: `valid: true` when every check passes. 
 ### Client code
 
 Both clients do the same thing: hash locally, post, follow `poll_url` on `202`, retry only what is
-retryable, and verify. Each ran against a local bridge as printed here.
+retryable (including a dropped connection or a proxy error page while the bridge restarts), and
+verify. They are examples to adapt: test them against your own bridge before production use.
 
 TypeScript or JavaScript (Node 18 or newer, built-in `fetch`; Node 22.18 or newer runs the `.ts` file
 directly, and without the type annotations it is plain JavaScript):
@@ -232,15 +233,28 @@ function canonical(v: unknown): string {
 /** The payload_hash the bridge returns for this body. */
 export const payloadHash = (body: unknown) => createHash('sha256').update(canonical(body), 'utf8').digest('hex');
 
+/**
+ * One HTTP call. A dropped connection or an answer that is not JSON (a proxy error page while the
+ * bridge restarts) comes back as a retryable failure, like the bridge's own 429 and 503.
+ */
+async function call(path: string, init: RequestInit = {}) {
+  try {
+    const res = await fetch(BASE + path, { ...init, headers });
+    const body = await res.json();
+    return { status: res.status, body, wait: Number(res.headers.get('retry-after') ?? 0) };
+  } catch (err) {
+    return { status: 0, body: { code: 'unreachable', message: String(err), retryable: true }, wait: 0 };
+  }
+}
+
 /** Follows poll_url until the event is finalized. */
 async function poll(pollUrl: string) {
   for (;;) {
-    const res = await fetch(BASE + pollUrl, { headers });
-    const event = await res.json();
-    if (!res.ok) {
-      // 429 rate_limited or 503 bridge_starting say nothing about the event: wait and ask again
-      if (!event.retryable) throw new Error(`${res.status} ${event.code}: ${event.message}`);
-      await sleep(1000 * Number(res.headers.get('retry-after') ?? 3));
+    const { status, body: event, wait } = await call(pollUrl);
+    if (status !== 200) {
+      // a 429, a 503 or no answer says nothing about the event: wait and ask again
+      if (!event.retryable) throw new Error(`${status} ${event.code}: ${event.message}`);
+      await sleep(1000 * (wait || 3));
       continue;
     }
     if (event.status === 'finalized') return event;
@@ -252,14 +266,14 @@ async function poll(pollUrl: string) {
 /** Records one event. Safe to call again with the same body: the same key gives the same event_id. */
 export async function saveEvent(body: Record<string, unknown>) {
   for (let attempt = 1; ; attempt++) {
-    const res = await fetch(`${BASE}/v1/saveevent`, { method: 'POST', headers, body: JSON.stringify(body) });
-    const out = await res.json();
-    if (res.ok && out.payload_hash !== payloadHash(body)) throw new Error('payload_hash differs from ours');
-    if (res.status === 200) return out; // confirmed or finalized: store event_id, payload_hash, chain
-    if (res.status === 202) return poll(out.poll_url); // pending: the bridge keeps working
-    const retry = [429, 502, 503].includes(res.status) && out.retryable && attempt < 6;
-    if (!retry) throw new Error(`${res.status} ${out.code}: ${out.message}`); // 400, 401, 409: do not retry
-    await sleep(1000 * Number(res.headers.get('retry-after') ?? 2 ** attempt));
+    const { status, body: out, wait } = await call('/v1/saveevent', { method: 'POST', body: JSON.stringify(body) });
+    if ((status === 200 || status === 202) && out.payload_hash !== payloadHash(body)) {
+      throw new Error('payload_hash differs from ours');
+    }
+    if (status === 200) return out; // confirmed or finalized: store event_id, payload_hash, chain
+    if (status === 202) return poll(out.poll_url); // pending: the bridge keeps working
+    if (!out.retryable || attempt >= 6) throw new Error(`${status} ${out.code}: ${out.message}`); // 400, 401, 409
+    await sleep(1000 * (wait || 2 ** attempt));
   }
 }
 
@@ -289,16 +303,25 @@ def payload_hash(body) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def call(method, path, **kwargs):
+    """One HTTP call. A dropped connection or an answer that is not JSON (a proxy error page while the
+    bridge restarts) comes back as a retryable failure, like the bridge's own 429 and 503."""
+    try:
+        res = requests.request(method, BASE + path, headers=HEADERS, timeout=60, **kwargs)
+        return res.status_code, res.json(), float(res.headers.get("Retry-After", 0))
+    except (requests.RequestException, ValueError) as err:
+        return 0, {"code": "unreachable", "message": str(err), "retryable": True}, 0
+
+
 def poll(poll_url):
     """Follows poll_url until the event is finalized."""
     while True:
-        res = requests.get(BASE + poll_url, headers=HEADERS, timeout=30)
-        event = res.json()
-        if not res.ok:
-            # 429 rate_limited or 503 bridge_starting say nothing about the event: wait and ask again
+        status, event, wait = call("GET", poll_url)
+        if status != 200:
+            # a 429, a 503 or no answer says nothing about the event: wait and ask again
             if not event.get("retryable"):
-                raise RuntimeError(f'{res.status_code} {event["code"]}: {event["message"]}')
-            time.sleep(float(res.headers.get("Retry-After", 3)))
+                raise RuntimeError(f'{status} {event["code"]}: {event["message"]}')
+            time.sleep(wait or 3)
             continue
         if event["status"] == "finalized":
             return event
@@ -312,17 +335,16 @@ def save_event(body):
     attempt = 0
     while True:
         attempt += 1
-        res = requests.post(f"{BASE}/v1/saveevent", json=body, headers=HEADERS, timeout=60)
-        out = res.json()
-        if res.ok and out["payload_hash"] != payload_hash(body):
+        status, out, wait = call("POST", "/v1/saveevent", json=body)
+        if status in (200, 202) and out["payload_hash"] != payload_hash(body):
             raise RuntimeError("payload_hash differs from ours")
-        if res.status_code == 200:
+        if status == 200:
             return out  # confirmed or finalized: store event_id, payload_hash, chain
-        if res.status_code == 202:
+        if status == 202:
             return poll(out["poll_url"])  # pending: the bridge keeps working
-        if res.status_code not in (429, 502, 503) or not out.get("retryable") or attempt >= 6:
-            raise RuntimeError(f'{res.status_code} {out["code"]}: {out["message"]}')  # 400, 401, 409
-        time.sleep(float(res.headers.get("Retry-After", 2**attempt)))
+        if not out.get("retryable") or attempt >= 6:
+            raise RuntimeError(f'{status} {out["code"]}: {out["message"]}')  # 400, 401, 409
+        time.sleep(wait or 2**attempt)
 
 
 def verify(event_id):
