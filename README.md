@@ -770,7 +770,8 @@ See [Monitoring](#monitoring).
 while the node does not answer; the cause of a chain error is only in the process log), the issuer
 and voucher balances, whether funding is low or exhausted, the queue by status, the latest and
 finalized block, and the number of records in the program. While the node does not answer, the
-blocks and the record count are left out.
+blocks and the record count are left out; before the first connection (see
+[Reliability](#reliability)), the funding values are left out too.
 
 ### Web console and OpenAPI
 
@@ -988,7 +989,7 @@ that fills the log is kept out of the normal run:
 | `exhausted: true` right after start, `last_error` says it cannot fund a new voucher | The issuer holds less than `VOUCHER_TARGET_BALANCE_VARA` plus the reserve. Fund it, or use the [smoke profile](#choose-a-budget). |
 | Deploy fails with `Inability to pay some fees` | The issuer has too little VARA. `npm run admin -- balance`. |
 | `1010: Invalid Transaction: Inability to pay some fees` in the bridge log | The voucher or issuer is empty. Follow the [runbook](#runbook-vara-running-out). |
-| Connection errors to the RPC, or the bridge or `admin` hangs on start | `VARA_RPC_URL` is wrong or the endpoint is down. Try `curl -s -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"system_chain","params":[]}' https://rpc.vara.network` (prints `Vara Network`), or use another provider. |
+| Connection errors to the RPC from `admin`, or the bridge answers `503 bridge_starting` and `/v1/status` shows `chain.connected: false` | `VARA_RPC_URL` is wrong or the endpoint is down (see [Reliability](#reliability)). Try `curl -s -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"system_chain","params":[]}' https://rpc.vara.network` (prints `Vara Network`), or use another provider. |
 | `status` stays `confirmed` for minutes | Finality is stalled on the RPC node; the bridge marks events `finalized` when it resumes. |
 | Subscan says the extrinsic is not found | Indexing lags by up to a minute or two. On a local node, links go to Polkadot.js Apps instead. |
 | `gas estimation failed` on a fresh local node | The dev node needs a couple of blocks first. Wait a few seconds. |
@@ -1124,6 +1125,7 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
     │   ├── canonical.ts       RFC 8785, payload_hash, employee_id_hash, event_type_code
     │   ├── validation.ts      request body rules
     │   ├── chain.ts           Vara access: messages, vouchers, queries, signer queue
+    │   ├── connection.ts      node connection watchdog: probe, rebuild with backoff
     │   ├── dispatcher.ts      queue, retries, finality
     │   ├── funding.ts         voucher issue, top-up, prolong, exhaustion
     │   ├── db.ts              Postgres index
@@ -1131,6 +1133,8 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
     ├── scripts/
     │   ├── admin.ts           npm run admin: new-account, balance, deploy, info, add-writer, remove-writer
     │   ├── e2e.ts             end-to-end checks and load test (used by scripts/e2e-local.sh)
+    │   ├── e2e-reconnect.ts   node outage and recovery check (used by scripts/e2e-local.sh)
+    │   ├── rpc-proxy.ts       proxy in front of the node that e2e-reconnect.ts uses to cut the connection
     │   ├── console-smoke.ts   browser smoke test of the web console (CONSOLE_SMOKE=1 in e2e-local.sh)
     │   └── migrate.ts         npm run migrate (the bridge also migrates on start)
     ├── migrations/            SQL
