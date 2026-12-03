@@ -495,9 +495,10 @@ At about 1000 events a day:
 | `queue.queued` | keeps growing: events are waiting for retries (funding, RPC trouble). |
 | `best_block`, `finalized_block` | `finalized_block` stops moving: the RPC node or the network has a problem. |
 
-`funding` also shows the issuer and spender addresses, `voucher_id`, `voucher_balance_vara` and
-`voucher_expires_at_block`. From any machine, `npm run admin -- balance <issuer address>` shows the
-balance without any secret, and Subscan shows the issuer's history at
+`funding` also shows the issuer and spender addresses, `voucher_id`, `voucher_balance_vara`,
+`voucher_expires_at_block` and `issuer_reserve_vara` (what the issuer always keeps). From any machine,
+`npm run admin -- balance <issuer address>` shows the balance without any secret, and Subscan shows
+the issuer's history at
 `https://vara.subscan.io/account/<issuer address>`.
 
 For automated checks, use `/v1/status`, `/v1/events/{id}/verify` or `npm run admin -- balance`, which
@@ -756,6 +757,32 @@ Candidates: `SELECT event_id FROM events WHERE attempts > 1 AND gear_block_heigh
 
 See [Monitoring](#monitoring).
 
+### Web console and OpenAPI
+
+The bridge serves a web console at `/` on the same origin as the API, so its URL is all a reader needs.
+It has:
+
+- **Overview**: what the system does, the network, the program id (with its Subscan page on testnet and
+  mainnet), and live status: chain head, records in the program, voucher and issuer balances, and an
+  estimate of the events left at the measured cost per event.
+- **API reference**: every endpoint with its parameters, examples and error codes, rendered from
+  `GET /openapi.json` (OpenAPI 3.1, no token needed). Each endpoint has a "Send request" panel that calls
+  the live API and shows the raw request, the status and the JSON answer, plus a curl command.
+- **Record a punch**: builds a valid saveevent body with a fresh idempotency key
+  (`console:hr:time_entry:{id}:v1`, so it never collides with NorIA's keys) and follows it from pending to
+  finalized, with the block, extrinsic and explorer link. On mainnet it asks for a confirmation first.
+- **Events** (the list filters and paging) and **Verify** (the `valid` verdict, the on-chain and
+  recomputed payload hashes, the anchoring block, Gear block height and state root).
+
+The overview and the reference work without a token. For the rest, paste a bearer token from
+`API_TOKENS` once; it is kept in the browser's local storage (with a Clear button) and sent only to this
+bridge. Nothing secret is built into the page, and a Content-Security-Policy lets it load and call only
+its own origin. The console is plain HTML, CSS and JavaScript in `api/web/` with no build step; the
+bridge reads it at start, so restart the bridge after editing it. `scripts/e2e-local.sh` with
+`CONSOLE_SMOKE=1` runs a browser smoke test of every screen (`api/scripts/console-smoke.ts`, Playwright
+with a local Chromium: `npx playwright-core install chromium` in `api/`, or set `CHROME_PATH`).
+Screenshots of each screen, from that test on a local node, are in [`docs/console/`](docs/console/).
+
 ## Hashing
 
 ### payload_hash
@@ -953,7 +980,9 @@ a fake chain (existential deposit, top-ups, messages in flight, direct mode), pl
 real Postgres with a fake chain: the 200 response shape, an idempotent resend, 409, 202 with
 `poll_url`, 502 then recovery, 503 (before storing and after), an on-chain conflict, 400, 401, 429
 per tenant, list filters and paging, get and 404, and `/verify` (valid, tampered chain record, edited
-payload). Set `TEST_DATABASE_URL` to run the HTTP tests; without it they are skipped.
+payload), and that `/openapi.json` lists exactly the routes and error codes the API serves and the
+console is served with its security headers. Set `TEST_DATABASE_URL` to run the HTTP tests against
+Postgres; without it they are skipped.
 
 ### End to end on a local Vara node
 
@@ -1041,7 +1070,8 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
 ├── docker-compose.yml         Postgres + bridge (+ local Vara node with --profile node)
 ├── docs/
 │   ├── example-event.json     spec section 10 example (hash test vector; local use only)
-│   └── smoke-event.json       first event for a real network
+│   ├── smoke-event.json       first event for a real network
+│   └── console/               screenshots of the web console
 ├── scripts/e2e-local.sh       full local run: build, node, Postgres, deploy, API, checks, load test
 ├── program/                   Sails program (Rust)
 │   ├── app/src/lib.rs         the Attest service: RecordTimeEvent, GetRecord, Info, writers
@@ -1052,6 +1082,8 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
     ├── src/
     │   ├── index.ts           startup: config, database, chain, funding, dispatcher, HTTP
     │   ├── app.ts             HTTP routes
+    │   ├── openapi.ts         the OpenAPI document served at /openapi.json
+    │   ├── console.ts         serves the web console (web/) at /
     │   ├── config.ts          environment variables
     │   ├── networks.ts        local / testnet / mainnet presets (RPC, explorer)
     │   ├── canonical.ts       RFC 8785, payload_hash, employee_id_hash, event_type_code
@@ -1064,9 +1096,11 @@ One gas unit costs 10^-10 VARA (`valuePerGas` is 100 at 10^12 units per VARA), s
     ├── scripts/
     │   ├── admin.ts           npm run admin: new-account, balance, deploy, info, add-writer, remove-writer
     │   ├── e2e.ts             end-to-end checks and load test (used by scripts/e2e-local.sh)
+    │   ├── console-smoke.ts   browser smoke test of the web console (CONSOLE_SMOKE=1 in e2e-local.sh)
     │   └── migrate.ts         npm run migrate (the bridge also migrates on start)
     ├── migrations/            SQL
     ├── idl/noria_attest.idl   program interface used by the bridge
+    ├── web/                   web console: plain HTML, CSS and JavaScript, no build step
     ├── test/                  node:test suites
     └── Dockerfile
 ```

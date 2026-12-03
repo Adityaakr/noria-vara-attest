@@ -175,6 +175,12 @@ describe('Funding', () => {
     assert.equal(await funding.prepare(MIN_BUDGET), VOUCHER_ID, 'the refused message must not hold budget');
   });
 
+  it('reports the reserve the issuer keeps: ISSUER_RESERVE_VARA, and never less than 1.5 VARA', () => {
+    assert.equal(setup({ issuer: '40', voucher: '30' }).funding.status().issuer_reserve_vara, '2');
+    const floor = setup({ issuer: '40', env: { GAS_PAYMENT_MODE: 'direct', ISSUER_RESERVE_VARA: '1' } });
+    assert.equal(floor.funding.status().issuer_reserve_vara, '1.5');
+  });
+
   it('in direct mode keeps at least the existential deposit plus one message in the issuer', async () => {
     const env = { GAS_PAYMENT_MODE: 'direct', ISSUER_RESERVE_VARA: '1' };
     const low = setup({ issuer: '1.9', env });

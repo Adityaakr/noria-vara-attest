@@ -5,10 +5,12 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { employeeIdHash, eventTypeCode, payloadHash, unixSeconds } from './canonical.js';
 import type { OnchainRecord } from './chain.js';
 import type { Config } from './config.js';
+import { mountConsole, type ConsoleFile } from './console.js';
 import type { DbStatus, EventRow, EventStore, ListFilters } from './db.js';
 import { ErrorCodes, type DispatcherLike } from './dispatcher.js';
 import { RateLimiter, decodeCursor, encodeCursor, matchToken } from './http-util.js';
 import { errorMessage, log } from './log.js';
+import { openApiDocument } from './openapi.js';
 import { ValidationError, isCalendarDatetime, parseSaveEvent } from './validation.js';
 
 /** Reads program state for /verify. */
@@ -43,6 +45,8 @@ export interface AppDeps {
   verifier: Verifier;
   /** Extra operational data for GET /v1/status. */
   statusInfo?: () => Promise<Record<string, unknown>>;
+  /** Web console files (see console.ts), served at `/`. Omitted: no console. */
+  consoleFiles?: Map<string, ConsoleFile>;
 }
 
 type Env = { Variables: { client: string } };
@@ -194,6 +198,10 @@ export function createApp(deps: AppDeps): Hono<Env> {
       return c.json({ status: 'degraded', database: 'unreachable' }, 503);
     }
   });
+
+  const openApi = openApiDocument(config);
+  app.get('/openapi.json', (c) => c.json(openApi));
+  if (deps.consoleFiles) mountConsole(app, deps.consoleFiles);
 
   app.use('/v1/*', async (c, next) => {
     const client = matchToken(c.req.header('authorization'), config.apiTokens);
