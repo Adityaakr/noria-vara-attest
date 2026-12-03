@@ -136,6 +136,11 @@ export const ERROR_RESPONSES = {
       'No VARA left to pay gas. Without an `event_id` nothing was stored; with one, the event is stored and will be retried. Posting again is safe.',
     example: errorExample('voucher_exhausted', 'gas funding is exhausted; the issuer wallet needs VARA', true),
   },
+  bridge_starting: {
+    http: 503,
+    description: 'The bridge has just started and has no connection to the Vara node yet. Nothing was stored. Retry.',
+    example: errorExample('bridge_starting', 'the bridge is still connecting to the Vara node', true),
+  },
 } as const;
 
 type ErrorCode = keyof typeof ERROR_RESPONSES;
@@ -265,6 +270,7 @@ export function openApiDocument(opts: OpenApiOptions) {
               'internal_error',
               'chain_submission_failed',
               'voucher_exhausted',
+              'bridge_starting',
             ]),
           },
         },
@@ -344,7 +350,7 @@ export function openApiDocument(opts: OpenApiOptions) {
                 next_cursor: null,
               }),
             },
-            ...errorResponses(['invalid_request', 'unauthorized', 'rate_limited', 'internal_error']),
+            ...errorResponses(['invalid_request', 'unauthorized', 'rate_limited', 'internal_error', 'bridge_starting']),
           },
         },
       },
@@ -392,7 +398,7 @@ export function openApiDocument(opts: OpenApiOptions) {
                 payload: EXAMPLE_EVENT,
               }),
             },
-            ...errorResponses(['unauthorized', 'not_found', 'rate_limited', 'internal_error']),
+            ...errorResponses(['unauthorized', 'not_found', 'rate_limited', 'internal_error', 'bridge_starting']),
           },
         },
       },
@@ -442,7 +448,14 @@ export function openApiDocument(opts: OpenApiOptions) {
                 },
               }),
             },
-            ...errorResponses(['unauthorized', 'not_found', 'rate_limited', 'internal_error', 'chain_query_failed']),
+            ...errorResponses([
+              'unauthorized',
+              'not_found',
+              'rate_limited',
+              'internal_error',
+              'chain_query_failed',
+              'bridge_starting',
+            ]),
           },
         },
       },
@@ -452,8 +465,10 @@ export function openApiDocument(opts: OpenApiOptions) {
           tags: ['Operations'],
           summary: 'Service and funding status',
           description:
-            'Gas mode, issuer and voucher balances, whether funding is low or exhausted, the queue by status, the ' +
-            'latest and finalized block, and the number of records in the program. Point monitoring at it.',
+            'Gas mode, the connection to the Vara node (`chain`), issuer and voucher balances, whether funding is ' +
+            'low or exhausted, the queue by status, the latest and finalized block, and the number of records in ' +
+            'the program. Point monitoring at it. It answers also while the bridge is starting or the node is ' +
+            'unreachable: `chain.connected` is then `false` and the block and record fields are absent.',
           responses: {
             '200': {
               description: 'Current status.',
@@ -464,6 +479,13 @@ export function openApiDocument(opts: OpenApiOptions) {
                 accepting_events: true,
                 queue: { finalized: 1011 },
                 gas_payment_mode: 'voucher',
+                chain: {
+                  connected: true,
+                  last_ok_at: '2026-12-02T08:20:03.000Z',
+                  unhealthy_since: null,
+                  reconnects: 0,
+                  last_error: null,
+                },
                 funding: {
                   mode: 'voucher',
                   issuer: 'kGkLEU3e3XXkJp2WK4eNpVmSab5xUNL9QtmLPh8QfCL2EgotW',
@@ -791,8 +813,37 @@ export function openApiDocument(opts: OpenApiOptions) {
               additionalProperties: { type: 'integer' },
             },
             gas_payment_mode: { type: 'string', enum: ['voucher', 'direct'] },
+            chain: {
+              type: 'object',
+              description: 'The connection to the Vara node. Absent only together with `status_error`.',
+              properties: {
+                connected: { type: 'boolean', description: 'False while the node does not answer.' },
+                last_ok_at: {
+                  type: ['string', 'null'],
+                  format: 'date-time',
+                  description: 'Last time the node answered a probe; null before the first connection.',
+                },
+                unhealthy_since: {
+                  type: ['string', 'null'],
+                  format: 'date-time',
+                  description: 'Since when the node has not answered; null while connected.',
+                },
+                reconnects: {
+                  type: 'integer',
+                  description: 'How many times the connection was rebuilt since the process started.',
+                },
+                last_error: {
+                  type: ['string', 'null'],
+                  description:
+                    'A fixed text while the node does not answer, else null. The cause is only in the bridge log.',
+                },
+              },
+            },
             funding: {
               type: 'object',
+              description:
+                'Absent until the first connection to the node. While the node is unreachable these are the last ' +
+                'values read and are stale: `last_error` is set and `checked_at` is the time of the last attempt.',
               properties: {
                 mode: { type: 'string', enum: ['voucher', 'direct'] },
                 issuer: { type: 'string' },
@@ -812,13 +863,16 @@ export function openApiDocument(opts: OpenApiOptions) {
                 checked_at: { type: ['string', 'null'], format: 'date-time' },
               },
             },
-            inflight: { type: 'integer' },
-            best_block: { type: 'integer' },
-            finalized_block: { type: 'integer' },
-            program_records: { type: 'integer' },
+            inflight: { type: 'integer', description: 'Absent until the first connection to the node.' },
+            best_block: { type: 'integer', description: 'Absent while `chain.connected` is false.' },
+            finalized_block: { type: 'integer', description: 'Absent while `chain.connected` is false.' },
+            program_records: { type: 'integer', description: 'Absent while `chain.connected` is false.' },
             status_error: {
               type: 'string',
-              description: 'Set instead of the chain fields when the chain read failed.',
+              description:
+                'A fixed text, set when reading the status details failed; `gas_payment_mode`, `chain`, ' +
+                '`funding`, `inflight` and the block and record fields are then absent. The cause is only in ' +
+                'the bridge log.',
             },
           },
         },
